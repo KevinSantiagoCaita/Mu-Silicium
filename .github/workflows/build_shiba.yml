@@ -25,13 +25,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
+            .git/modules
             Binaries
             Common/Mu
             Common/Mu_OEM_Sample
             Mu_Basecore
             Silicium-ACPI
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
-          key: submodules-${{ hashFiles('.gitmodules') }}
+          key: submodules-v2-${{ hashFiles('.gitmodules') }}
 
       - name: Init submodules (only on cache miss)
         if: steps.cache-submodules.outputs.cache-hit != 'true'
