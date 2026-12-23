@@ -1,0 +1,32 @@
+## @file
+#  Google Tensor G3 (Zuma / shiba) DWC3 -> xHCI Host Mode Registration DXE
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = ZumaXhciDxe
+  FILE_GUID                      = 8C4E1A2B-7D3F-4E91-A5B2-6F0C3D8E9A12
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = ZumaXhciDxeEntry
+
+[Sources]
+  ZumaXhciDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  ZumaPkg/ZumaPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  IoLib
+  NonDiscoverableDeviceRegistrationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Depex]
+  TRUE

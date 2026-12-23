@@ -220,49 +220,22 @@ PrintStatus (
          MmioRead32 (ZUMA_HSI2C_TCPC_BASE + 0x04));
 
   //
-  // Stage 2b: Switch Synopsys DWC3 from Device (PRTCAP=2) to Host (PRTCAP=1)
-  // and inspect xHCI USBCMD/USBSTS/PORTSC1/PORTSC2 live!
+  // Stage 2c: ZumaXhciDxe switches DWC3 to Host mode and registers XhciDxe.
+  // Read back live state without disrupting the active xHCI controller.
   //
   {
-    UINT32  Dctl;
-    UINT32  Gctl;
-    UINT32  Timeout;
     UINT32  OpBase;
 
-    // 1. Stop device controller (clear DCTL.RUN_STOP bit 31)
-    Dctl = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC704);
-    MmioWrite32 (ZUMA_USB_DWC3_BASE + 0xC704, Dctl & ~(1U << 31));
-    for (Timeout = 0; Timeout < 100000; Timeout++) {
-      if ((MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC70C) & (1U << 22)) != 0) {
-        break;
-      }
-      __asm__ volatile ("yield");
-    }
-
-    // 2. Switch GCTL.PRTCAPDIR [13:12] = 1 (Host mode)
-    Gctl = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110);
-    Gctl = (Gctl & ~(3U << 12)) | (1U << 12);
-    MmioWrite32 (ZUMA_USB_DWC3_BASE + 0xC110, Gctl);
-
-    // 3. Read back DWC3 host state
     Print (L"    HOST GCTL=0x%08x (PRTCAP=%d) GSTS=0x%08x (CURMOD=%d)\n",
            MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110),
            (MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110) >> 12) & 3,
            MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC118),
            MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC118) & 3);
 
-    // 4. Inspect xHCI operational registers + root hub ports (OpBase = base + CAPLENGTH)
     OpBase = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
     Print (L"    XHCI USBCMD=0x%08x USBSTS=0x%08x\n",
            MmioRead32 (OpBase + 0x00),
            MmioRead32 (OpBase + 0x04));
-
-    // Assert Port Power (PP = bit 9) on both ports
-    MmioWrite32 (OpBase + 0x400, MmioRead32 (OpBase + 0x400) | (1U << 9));
-    MmioWrite32 (OpBase + 0x410, MmioRead32 (OpBase + 0x410) | (1U << 9));
-    for (Timeout = 0; Timeout < 2000000; Timeout++) {
-      __asm__ volatile ("yield");
-    }
 
     Print (L"    PORT1=0x%08x (CCS=%d) PORT2=0x%08x (CCS=%d)\n",
            MmioRead32 (OpBase + 0x400),

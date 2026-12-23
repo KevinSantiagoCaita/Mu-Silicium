@@ -63,6 +63,7 @@
   # framebuffer console and halt instead of shutting down when nothing boots.
   #
   DeviceBootManagerLib|ZumaPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
+  NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
 
 [Components]
   #
@@ -75,3 +76,10 @@
   # UfsDxe itself is declared by SamsungPkg.dsc.inc above.
   #
   ZumaPkg/Drivers/ZumaChipInfoDxe/ZumaChipInfoDxe.inf
+
+  #
+  # Stage 2c: DWC3 Host Mode + EDK2 Non-Discoverable xHCI Controller
+  #
+  ZumaPkg/Drivers/ZumaXhciDxe/ZumaXhciDxe.inf
+  MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
+  MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
