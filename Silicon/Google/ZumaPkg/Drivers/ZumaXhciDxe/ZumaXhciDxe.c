@@ -32,50 +32,11 @@ ZumaXhciInitFunc (
   IN NON_DISCOVERABLE_DEVICE  *This
   )
 {
-  UINT32  Gctl;
-  UINT32  U2Cfg;
-  UINT32  U3Ctl;
-  UINT32  Timeout;
-
-  // Before reset
+  // Keep read-only (CORESOFTRESET/PHYSOFTRESET caused Synchronous Exception in Stage 2i/2j)
   ZumaLogMark (0x63, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC120));
   ZumaLogMark (0x64, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL));
   ZumaLogMark (0x65, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GSTS));
   ZumaLogMark (0x66, MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00));
-
-  // Synopsys DWC3 PRTCAP 2->1 soft reset sequence (GCTL.CORESOFTRESET + PHY soft resets)
-  Gctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL);
-  MmioWrite32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL, Gctl | (1U << 11));
-
-  U2Cfg = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC200);
-  MmioWrite32 (ZUMA_USB_DWC3_BASE + 0xC200, U2Cfg | (1U << 31));
-
-  U3Ctl = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC2C0);
-  MmioWrite32 (ZUMA_USB_DWC3_BASE + 0xC2C0, U3Ctl | (1U << 31));
-
-  for (Timeout = 0; Timeout < 100000; Timeout++) {
-    __asm__ volatile ("yield");
-  }
-
-  MmioWrite32 (ZUMA_USB_DWC3_BASE + 0xC200, U2Cfg & ~(1U << 31));
-  MmioWrite32 (ZUMA_USB_DWC3_BASE + 0xC2C0, U3Ctl & ~(1U << 31));
-
-  for (Timeout = 0; Timeout < 100000; Timeout++) {
-    __asm__ volatile ("yield");
-  }
-
-  Gctl = (MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL) & ~(1U << 11));
-  Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST;
-  MmioWrite32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL, Gctl);
-
-  for (Timeout = 0; Timeout < 100000; Timeout++) {
-    __asm__ volatile ("yield");
-  }
-
-  // After reset
-  ZumaLogMark (0x67, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC120));
-  ZumaLogMark (0x68, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL));
-  ZumaLogMark (0x69, MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00));
   return EFI_SUCCESS;
 }
 
