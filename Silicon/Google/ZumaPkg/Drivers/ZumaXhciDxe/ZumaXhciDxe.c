@@ -58,6 +58,7 @@ ZumaXhciDxeEntry (
   ZumaLogMark (0x61, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GSTS));
 
   Status = RegisterNonDiscoverableMmioDevice (
+             0,
              NonDiscoverableDeviceTypeXhci,
              NonDiscoverableDeviceDmaTypeNonCoherent,
              NULL,
