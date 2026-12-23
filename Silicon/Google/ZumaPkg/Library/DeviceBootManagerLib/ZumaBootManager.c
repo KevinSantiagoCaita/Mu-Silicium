@@ -239,7 +239,7 @@ PrintStatus (
     UINT32           Count = (Log[0] == ZUMA_LOG_MAGIC) ? Log[1] : 0;
     UINT32           i;
     Print (L"    LOG(%d):", Count);
-    for (i = 0; i < Count && i < 16; i++) {
+    for (i = 0; i < Count && i < 64; i++) {
       if (Log[2 + i * 2] >= 0x60 && Log[2 + i * 2] <= 0x6F) {
         Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
       }
