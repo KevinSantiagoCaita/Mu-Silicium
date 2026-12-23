@@ -48,7 +48,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             build-essential clang llvm lld gcc-aarch64-linux-gnu \
-            nasm uuid-dev python3-pip python3-git
+            nasm uuid-dev python3-pip python3-git \
+            mono-devel ca-certificates-mono
           python3 -m pip install --break-system-packages -q -r pip-requirements.txt
 
       - name: Restore incremental Build cache
