@@ -220,9 +220,16 @@ PrintStatus (
          MmioRead32 (ZUMA_HSI2C_TCPC_BASE + 0x04));
 
   //
-  // Stage 2c: ZumaXhciDxe switches DWC3 to Host mode and registers XhciDxe.
-  // Read back live state without disrupting the active xHCI controller.
+  // Stage 2d: Explicitly connect all UEFI controllers so
+  // NonDiscoverablePciDeviceDxe -> XhciDxe -> UsbBusDxe -> UsbMassStorageDxe
+  // bind before printing live xHCI/port/block counts!
   //
+  EfiBootManagerConnectAll ();
+
+  Print (L"    AFTER ConnectAll: blk=%d fs=%d\n",
+         CountHandles (&gEfiBlockIoProtocolGuid),
+         CountHandles (&gEfiSimpleFileSystemProtocolGuid));
+
   {
     UINT32  OpBase;
 
