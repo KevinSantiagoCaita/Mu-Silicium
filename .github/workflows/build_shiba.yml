@@ -64,7 +64,9 @@ jobs:
       - name: Build shiba (RELEASE)
         env:
           CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
-        run: python3 build_uefi.py -d shiba -r RELEASE
+        run: |
+          python3 Platforms/Google/shibaPkg/DeviceBuild.py --update
+          python3 build_uefi.py -d shiba -r RELEASE
 
       - name: Upload shiba UEFI image
         uses: actions/upload-artifact@v4
