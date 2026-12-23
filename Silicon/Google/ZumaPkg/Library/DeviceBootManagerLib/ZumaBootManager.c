@@ -174,9 +174,9 @@ PrintStatus (
   // register window is mapped; the values themselves are not interpreted here.
   //
   Print (L" UFS HCI CAP=0x%08x VER=0x%08x HCS=0x%08x\n",
-         MmioRead32 (Zuma_UFS_BASE + 0x00),
-         MmioRead32 (Zuma_UFS_BASE + 0x08),
-         MmioRead32 (Zuma_UFS_BASE + 0x30));
+         MmioRead32 (ZUMA_UFS_BASE + 0x00),
+         MmioRead32 (ZUMA_UFS_BASE + 0x08),
+         MmioRead32 (ZUMA_UFS_BASE + 0x30));
 
   PrintPartitionTable ();
 }

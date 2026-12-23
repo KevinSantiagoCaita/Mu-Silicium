@@ -76,8 +76,8 @@ RegisterChipInfo (
   // DXE progress marker: SEC paints red, green and blue; this turns the
   // screen magenta once driver dispatch reached this platform driver.
   //
-  for (Index = 0; Index < (Zuma_FRAMEBUFFER_SIZE / sizeof (UINT32)); Index++) {
-    ((volatile UINT32 *)(UINTN)Zuma_FRAMEBUFFER_BASE)[Index] = 0x00FF00FF;
+  for (Index = 0; Index < (ZUMA_FRAMEBUFFER_SIZE / sizeof (UINT32)); Index++) {
+    ((volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE)[Index] = 0x00FF00FF;
   }
 
   Status = gBS->InstallMultipleProtocolInterfaces (
