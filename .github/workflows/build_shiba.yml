@@ -1,4 +1,4 @@
-name: Build shiba UEFI (Stage 1)
+name: Build shiba UEFI
 on:
   push:
     branches: ["main", "shiba"]
@@ -9,19 +9,61 @@ on:
       - 'BootShim/**'
       - '.github/workflows/build_shiba.yml'
   workflow_dispatch:
-env:
-  CI_BUILD: true
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (shallow)
+        uses: actions/checkout@v4
         with:
-          submodules: recursive
-      - name: Install build dependencies
-        run: bash ./setup_env.sh -p apt
+          fetch-depth: 1
+          submodules: false
+
+      - name: Restore submodules cache
+        id: cache-submodules
+        uses: actions/cache@v4
+        with:
+          path: |
+            Binaries
+            Common/Mu
+            Common/Mu_OEM_Sample
+            Mu_Basecore
+            Silicium-ACPI
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          key: submodules-${{ hashFiles('.gitmodules') }}
+
+      - name: Init submodules (only on cache miss)
+        if: steps.cache-submodules.outputs.cache-hit != 'true'
+        run: git submodule update --init --recursive --depth 1
+
+      - name: Cache pip packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('pip-requirements.txt') }}
+
+      - name: Install minimal build dependencies (no full-upgrade)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang llvm lld gcc-aarch64-linux-gnu \
+            nasm uuid-dev python3-pip python3-git
+          python3 -m pip install --break-system-packages -q -r pip-requirements.txt
+
+      - name: Restore incremental Build cache
+        uses: actions/cache@v4
+        with:
+          path: Build/shibaPkg/RELEASE_CLANGPDB
+          key: build-shiba-${{ github.sha }}
+          restore-keys: |
+            build-shiba-
+
       - name: Build shiba (RELEASE)
+        env:
+          CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
         run: python3 build_uefi.py -d shiba -r RELEASE
+
       - name: Upload shiba UEFI image
         uses: actions/upload-artifact@v4
         with:
