@@ -1,0 +1,32 @@
+name: Build shiba UEFI (Stage 1)
+on:
+  push:
+    branches: ["main", "shiba"]
+    paths:
+      - 'Platforms/Google/shibaPkg/**'
+      - 'Silicon/Google/ZumaPkg/**'
+      - 'Resources/Configs/shiba.toml'
+      - 'BootShim/**'
+      - '.github/workflows/build_shiba.yml'
+  workflow_dispatch:
+env:
+  CI_BUILD: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: bash ./setup_env.sh -p apt
+      - name: Build shiba (RELEASE)
+        run: python3 build_uefi.py -d shiba -r RELEASE
+      - name: Upload shiba UEFI image
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mu-shiba-RELEASE
+          path: |
+            Mu-shiba*
+            Build/shibaPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
+          compression-level: 9

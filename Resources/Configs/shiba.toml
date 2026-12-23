@@ -1,0 +1,13 @@
+[boot_shim]
+requires_kernel_header = false
+
+[uefi_fd]
+base = 0xF9800000
+size = 0x200000
+
+[boot_image_kernel]
+kernel_compression = "none"
+append_dtb         = false
+
+[boot_image]
+header_version = 4

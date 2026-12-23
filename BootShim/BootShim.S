@@ -2,9 +2,9 @@ _Head:
   adr   x1, _Payload    /* Set _Entry address */
   b     _Start          /* Jump to the real code */
 
-#if REQUIRES_KERNEL_HEADER == 1
+#if 1
 _StackBase:
-  .quad FD_BASE         /* Text Offset */
+  .quad 0         /* Text Offset */
 
 _StackSize:
   .quad FD_SIZE         /* Image Size */

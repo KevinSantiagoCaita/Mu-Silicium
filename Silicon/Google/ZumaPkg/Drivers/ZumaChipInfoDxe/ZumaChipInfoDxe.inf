@@ -1,0 +1,26 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = ZumaChipInfoDxe
+  FILE_GUID                      = 7A6E8E2C-9A5A-4C2B-8F8B-0D2A3C4E5F60
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = RegisterChipInfo
+
+[Sources]
+  ChipInfo.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ZumaPkg/ZumaPkg.dec
+  SamsungPkg/SamsungPkg.dec
+
+[LibraryClasses]
+  DebugLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiChipInfoProtocolGuid
+
+[Depex]
+  TRUE

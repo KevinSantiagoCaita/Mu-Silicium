@@ -1,0 +1,8 @@
+[Defines]
+  DEC_SPECIFICATION              = 0x00010005
+  PACKAGE_NAME                   = ZumaPkg
+  PACKAGE_GUID                   = 4D9E6B13-2F7A-4C81-9E04-8A3B7D5C2F19
+  PACKAGE_VERSION                = 0.1
+
+[Includes]
+  Include
