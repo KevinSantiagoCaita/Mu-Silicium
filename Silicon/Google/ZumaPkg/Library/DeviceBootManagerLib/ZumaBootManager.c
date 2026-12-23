@@ -154,8 +154,11 @@ PrintStatus (
   IN CONST CHAR16  *Tag
   )
 {
-  UINTN  Columns;
-  UINTN  Rows;
+  UINTN   Columns;
+  UINTN   Rows;
+  UINT64  CurrentEl;
+  UINT64  CntFrq;
+  UINT32  Val;
 
   Columns = 0;
   Rows    = 0;
@@ -163,21 +166,60 @@ PrintStatus (
     gST->ConOut->QueryMode (gST->ConOut, gST->ConOut->Mode->Mode, &Columns, &Rows);
   }
 
-  Print (L"\n[%s] Zuma UEFI: this overlay is running\n", Tag);
-  Print (L" console %dx%d, block I/O handles %d, file system handles %d\n",
+  __asm__ volatile ("mrs %0, CurrentEL" : "=r" (CurrentEl));
+  __asm__ volatile ("mrs %0, CNTFRQ_EL0" : "=r" (CntFrq));
+
+  Print (L"\n\n    [%s] Zuma UEFI (Pixel 8 / shiba)\n", Tag);
+  Print (L"    console %dx%d, blk=%d, fs=%d, EL=%d, CNTFRQ=%ld Hz\n",
          Columns, Rows,
          CountHandles (&gEfiBlockIoProtocolGuid),
-         CountHandles (&gEfiSimpleFileSystemProtocolGuid));
+         CountHandles (&gEfiSimpleFileSystemProtocolGuid),
+         (UINT32)((CurrentEl >> 2) & 3),
+         CntFrq);
 
-  //
-  // Raw UFS host controller identification registers. Reading them proves the
-  // register window is mapped; the values themselves are not interpreted here.
-  //
-  Print (L" UFS HCI CAP=0x%08x VER=0x%08x HCS=0x%08x\n",
+  Print (L"    UFS  CAP=0x%08x VER=0x%08x HCS=0x%08x\n",
          MmioRead32 (ZUMA_UFS_BASE + 0x00),
          MmioRead32 (ZUMA_UFS_BASE + 0x08),
          MmioRead32 (ZUMA_UFS_BASE + 0x30));
 
+  ZumaLogMark (0x50, 0x11210000);
+  Print (L"    DWC3 GSNPSID=");
+  Val = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC120);
+  ZumaLogMark (0x51, Val);
+  Print (L"0x%08x", Val);
+
+  Val = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110);
+  ZumaLogMark (0x52, Val);
+  Print (L" GCTL=0x%08x (PRTCAP=%d)", Val, (Val >> 12) & 3);
+
+  Val = MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC118);
+  ZumaLogMark (0x53, Val);
+  Print (L" GSTS=0x%08x\n", Val);
+
+  Print (L"    DWC3 DCTL=0x%08x DSTS=0x%08x GUSB2=0x%08x GUSB3=0x%08x\n",
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC704),
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC70C),
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC200),
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC2C0));
+
+  ZumaLogMark (0x54, 0x11210000);
+  Print (L"    XHCI CAPL=0x%08x HCS1=0x%08x HCC1=0x%08x\n",
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00),
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0x04),
+         MmioRead32 (ZUMA_USB_DWC3_BASE + 0x10));
+
+  ZumaLogMark (0x55, 0x11100000);
+  Print (L"    PHY  +00=0x%08x +04=0x%08x +10000=0x%08x\n",
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x00),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x04),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x10000));
+
+  ZumaLogMark (0x56, 0x10CB0000);
+  Print (L"    I2C  TCPC+00=0x%08x +04=0x%08x\n",
+         MmioRead32 (ZUMA_HSI2C_TCPC_BASE + 0x00),
+         MmioRead32 (ZUMA_HSI2C_TCPC_BASE + 0x04));
+
+  ZumaLogMark (0x57, 0xCAFE0002);
   PrintPartitionTable ();
 }
 

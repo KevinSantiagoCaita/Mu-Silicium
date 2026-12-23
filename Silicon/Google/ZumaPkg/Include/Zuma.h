@@ -30,10 +30,12 @@
 #define ZUMA_UART_BASE                 0x10870000U
 
 //
-// USB DWC3 / XHCI controller (Stage 2)
-// Live DTB: usb@11210000/dwc3
+// USB DWC3 / XHCI controller + PHY (Stage 2)
+// Live DTB: usb@11210000/dwc3, phy@11100000
 //
+#define ZUMA_USB_PHY_BASE              0x11100000U
 #define ZUMA_USB_DWC3_BASE             0x11210000U
+#define ZUMA_HSI2C_TCPC_BASE           0x10CB0000U
 
 //
 // UFS host & SYSREG (Stage 4)
