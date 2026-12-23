@@ -12,6 +12,7 @@
 #include <Library/NonDiscoverableDeviceRegistrationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiDriverEntryPoint.h>
+#include <Protocol/NonDiscoverableDevice.h>
 
 #include <Zuma.h>
 
@@ -23,6 +24,21 @@
 #define DWC3_GCTL_PRTCAP_HOST  (1U << 12)
 #define DWC3_DCTL_RUN_STOP     (1U << 31)
 #define DWC3_DSTS_DEVCTRLHLT   (1U << 22)
+
+STATIC
+EFI_STATUS
+EFIAPI
+ZumaXhciInitFunc (
+  IN NON_DISCOVERABLE_DEVICE  *This
+  )
+{
+  // Record GSNPSID, GCTL, GSTS, and CAPL right when NonDiscoverablePciDeviceDxe starts us!
+  ZumaLogMark (0x63, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC120));
+  ZumaLogMark (0x64, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL));
+  ZumaLogMark (0x65, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GSTS));
+  ZumaLogMark (0x66, MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00));
+  return EFI_SUCCESS;
+}
 
 EFI_STATUS
 EFIAPI
@@ -61,7 +77,7 @@ ZumaXhciDxeEntry (
              0,
              NonDiscoverableDeviceTypeXhci,
              NonDiscoverableDeviceDmaTypeNonCoherent,
-             NULL,
+             ZumaXhciInitFunc,
              NULL,
              1,
              (UINTN)ZUMA_USB_DWC3_BASE,
