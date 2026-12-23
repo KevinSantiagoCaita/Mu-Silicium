@@ -28,3 +28,7 @@
 [Protocols]
   gEfiBlockIoProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
+  gEdkiiNonDiscoverableDeviceProtocolGuid
+  gEfiPciIoProtocolGuid
+  gEfiUsb2HcProtocolGuid
+  gEfiUsbIoProtocolGuid

@@ -226,9 +226,26 @@ PrintStatus (
   //
   EfiBootManagerConnectAll ();
 
-  Print (L"    AFTER ConnectAll: blk=%d fs=%d\n",
+  Print (L"    AFTER ConnectAll: blk=%d fs=%d NonDisc=%d PciIo=%d Usb2Hc=%d UsbIo=%d\n",
          CountHandles (&gEfiBlockIoProtocolGuid),
-         CountHandles (&gEfiSimpleFileSystemProtocolGuid));
+         CountHandles (&gEfiSimpleFileSystemProtocolGuid),
+         CountHandles (&gEdkiiNonDiscoverableDeviceProtocolGuid),
+         CountHandles (&gEfiPciIoProtocolGuid),
+         CountHandles (&gEfiUsb2HcProtocolGuid),
+         CountHandles (&gEfiUsbIoProtocolGuid));
+
+  {
+    volatile UINT32  *Log = (volatile UINT32 *)(UINTN)(ZUMA_RAMOOPS_BASE + 0x003FF000U);
+    UINT32           Count = (Log[0] == ZUMA_LOG_MAGIC) ? Log[1] : 0;
+    UINT32           i;
+    Print (L"    LOG(%d):", Count);
+    for (i = 0; i < Count && i < 16; i++) {
+      if (Log[2 + i * 2] >= 0x60 && Log[2 + i * 2] <= 0x6F) {
+        Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
+      }
+    }
+    Print (L"\n");
+  }
 
   {
     UINT32  OpBase;
