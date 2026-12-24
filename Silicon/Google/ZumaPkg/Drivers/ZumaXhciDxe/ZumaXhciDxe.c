@@ -25,6 +25,148 @@
 #define DWC3_DCTL_RUN_STOP     (1U << 31)
 #define DWC3_DSTS_DEVCTRLHLT   (1U << 22)
 
+// Exynos USI HSI2C v2.2 offsets (from SamsungPkg HsI2c.h)
+#define HSI2C_CTRL             0x00U
+#define HSI2C_FIFO_CTRL        0x04U
+#define HSI2C_INT_STATUS       0x24U
+#define HSI2C_FIFO_STATUS      0x30U
+#define HSI2C_TX_DATA          0x34U
+#define HSI2C_RX_DATA          0x38U
+#define HSI2C_CONF             0x40U
+#define HSI2C_AUTO_CONF        0x44U
+#define HSI2C_TRANS_STATUS     0x50U
+#define HSI2C_ADDRESS          0x70U
+
+#define HSI2C_RXFIFO_EMPTY     (1U << 24)
+#define HSI2C_INT_TRANS_DONE   (1U << 7)
+#define HSI2C_INT_NO_DEV       (1U << 10)
+#define HSI2C_AUTO_MODE        (1U << 31)
+#define HSI2C_READ_WRITE       (1U << 16)
+#define HSI2C_STOP_AFTER_TRANS (1U << 17)
+#define HSI2C_MASTER_RUN       (1U << 31)
+#define HSI2C_RXCHON           (1U << 6)
+#define HSI2C_TXCHON           (1U << 7)
+#define HSI2C_MASTER           (1U << 3)
+#define HSI2C_FUNC_MODE_I2C    (1U << 0)
+
+#define MAX77759_ADDR          0x25U
+#define TCPC_VENDOR_ID         0x00U
+#define TCPC_ROLE_CONTROL      0x1AU
+#define TCPC_CC_STATUS         0x1DU
+#define TCPC_POWER_STATUS      0x1EU
+
+STATIC
+BOOLEAN
+TcpcWaitDone (
+  IN UINTN  Base
+  )
+{
+  UINT32  T;
+  UINT32  St;
+
+  for (T = 0; T < 100000; T++) {
+    St = MmioRead32 (Base + HSI2C_INT_STATUS);
+    if ((St & HSI2C_INT_NO_DEV) != 0) {
+      MmioWrite32 (Base + HSI2C_INT_STATUS, St);
+      return FALSE;
+    }
+    if ((St & HSI2C_INT_TRANS_DONE) != 0) {
+      MmioWrite32 (Base + HSI2C_INT_STATUS, St);
+      return TRUE;
+    }
+    __asm__ volatile ("yield");
+  }
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+TcpcWriteReg (
+  IN UINTN  Base,
+  IN UINT8  Reg,
+  IN UINT8  Val
+  )
+{
+  MmioWrite32 (Base + HSI2C_INT_STATUS, 0xFFFFFFFFU);
+  MmioWrite32 (Base + HSI2C_ADDRESS, ((UINT32)MAX77759_ADDR << 10));
+  MmioWrite32 (Base + HSI2C_CONF, MmioRead32 (Base + HSI2C_CONF) | HSI2C_AUTO_MODE);
+  MmioWrite32 (Base + HSI2C_CTRL, HSI2C_TXCHON | HSI2C_MASTER | HSI2C_FUNC_MODE_I2C);
+  MmioWrite32 (Base + HSI2C_AUTO_CONF, HSI2C_STOP_AFTER_TRANS | 2U);
+  MmioWrite32 (Base + HSI2C_TX_DATA, Reg);
+  MmioWrite32 (Base + HSI2C_TX_DATA, Val);
+  MmioWrite32 (Base + HSI2C_AUTO_CONF, HSI2C_MASTER_RUN | HSI2C_STOP_AFTER_TRANS | 2U);
+  return TcpcWaitDone (Base);
+}
+
+STATIC
+INT32
+TcpcReadReg (
+  IN UINTN  Base,
+  IN UINT8  Reg
+  )
+{
+  UINT32  T;
+
+  MmioWrite32 (Base + HSI2C_INT_STATUS, 0xFFFFFFFFU);
+  MmioWrite32 (Base + HSI2C_ADDRESS, ((UINT32)MAX77759_ADDR << 10));
+  MmioWrite32 (Base + HSI2C_CONF, MmioRead32 (Base + HSI2C_CONF) | HSI2C_AUTO_MODE);
+
+  // Write register offset (no STOP -> repeated start)
+  MmioWrite32 (Base + HSI2C_CTRL, HSI2C_TXCHON | HSI2C_MASTER | HSI2C_FUNC_MODE_I2C);
+  MmioWrite32 (Base + HSI2C_AUTO_CONF, 1U);
+  MmioWrite32 (Base + HSI2C_TX_DATA, Reg);
+  MmioWrite32 (Base + HSI2C_AUTO_CONF, HSI2C_MASTER_RUN | 1U);
+  if (!TcpcWaitDone (Base)) {
+    return -1;
+  }
+
+  // Read 1 byte with STOP
+  MmioWrite32 (Base + HSI2C_INT_STATUS, 0xFFFFFFFFU);
+  MmioWrite32 (Base + HSI2C_CTRL, HSI2C_RXCHON | HSI2C_MASTER | HSI2C_FUNC_MODE_I2C);
+  MmioWrite32 (Base + HSI2C_AUTO_CONF, HSI2C_MASTER_RUN | HSI2C_STOP_AFTER_TRANS | HSI2C_READ_WRITE | 1U);
+  if (!TcpcWaitDone (Base)) {
+    return -2;
+  }
+
+  for (T = 0; T < 50000; T++) {
+    if ((MmioRead32 (Base + HSI2C_FIFO_STATUS) & HSI2C_RXFIFO_EMPTY) == 0) {
+      return (INT32)(MmioRead32 (Base + HSI2C_RX_DATA) & 0xFFU);
+    }
+    __asm__ volatile ("yield");
+  }
+  return -3;
+}
+
+STATIC
+VOID
+ZumaTcpcProbeAndSetDfp (
+  VOID
+  )
+{
+  UINTN  Base = ZUMA_HSI2C_TCPC_BASE;
+  INT32  Vid;
+  INT32  Role;
+  INT32  Cc;
+  INT32  Pwr;
+
+  Vid  = TcpcReadReg (Base, TCPC_VENDOR_ID);
+  Role = TcpcReadReg (Base, TCPC_ROLE_CONTROL);
+  Cc   = TcpcReadReg (Base, TCPC_CC_STATUS);
+  Pwr  = TcpcReadReg (Base, TCPC_POWER_STATUS);
+
+  ZumaLogMark (0x80, (UINT32)Vid);
+  ZumaLogMark (0x81, (UINT32)Role);
+  ZumaLogMark (0x82, (UINT32)Cc);
+  ZumaLogMark (0x83, (UINT32)Pwr);
+
+  // Only flip ROLE_CONTROL if MAX77759 vendor ID responds (0x6A).
+  if (Vid == 0x6A) {
+    // CC1=Rp (01), CC2=Rp (01), Rp=Default (00), DRP=0 => 0x05 (DFP host)
+    BOOLEAN  Ok = TcpcWriteReg (Base, TCPC_ROLE_CONTROL, 0x05U);
+    ZumaLogMark (0x84, Ok ? (UINT32)TcpcReadReg (Base, TCPC_ROLE_CONTROL) : 0xDEAD0001U);
+  }
+}
+
 STATIC
 EFI_STATUS
 EFIAPI
@@ -53,6 +195,9 @@ ZumaXhciDxeEntry (
   UINT32      Timeout;
 
   ZumaLogMark (0x60, ZUMA_USB_DWC3_BASE);
+
+  // Probe MAX77759 TCPC over HSI2C (0x10CB0000, addr 0x25) and assert DFP/Rp
+  ZumaTcpcProbeAndSetDfp ();
 
   // Stop device controller if ABL left it running (fastboot boot)
   Dctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_DCTL);
