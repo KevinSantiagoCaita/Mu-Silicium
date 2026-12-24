@@ -248,6 +248,10 @@ ZumaTcpcProbeAndSetDfp (
         }
         ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
       }
+      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x50U, 0x0AU); // Stage 2an: exact live Android Host value
+      for (Delay = 0; Delay < 200000; Delay++) {
+        __asm__ volatile ("yield");
+      }
       ZumaLogMark (0x8D, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
     }
   }
@@ -409,7 +413,7 @@ ZumaXhciDxeEntry (
     MmioWrite32 (Core + 0x30, 0x81201988U); // exact live Android GUCTL1
 
     V = MmioRead32 (Core + 0x100); // GUSB2PHYCFG0
-    MmioWrite32 (Core + 0x100, (V | 0x00000100U) & ~0x40000000U);
+    MmioWrite32 (Core + 0x100, 0x00102400U); // Stage 2an: exact live Android Host value (ENBLSLPM=0, SUSPHY=0)
 
     V = MmioRead32 (Core + 0x1C0); // GUSB3PIPECTL0
     MmioWrite32 (Core + 0x1C0, 0x01021002U); // exact live Android GUSB3PIPECTL0 (bit 28 = 0)

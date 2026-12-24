@@ -423,6 +423,7 @@ DeviceBootManagerUnableToBoot (
   }
 
   OpBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
+  DumpXhciState (L"BOOT", OpBase);
   LastP1    = MmioRead32 (OpBase + 0x400);
   LastP2    = MmioRead32 (OpBase + 0x410);
   LastUsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
