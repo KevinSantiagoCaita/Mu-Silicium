@@ -240,7 +240,9 @@ PrintStatus (
            CountHandles (&gEfiUsbIoProtocolGuid),
            Count);
     for (i = 0; i < Count && i < 64; i++) {
-      if (Log[2 + i * 2] >= 0x60 && Log[2 + i * 2] <= 0x9F) {
+      if (Log[2 + i * 2] >= 0xA0 && Log[2 + i * 2] <= 0xAF) {
+        Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
+      } else if (Log[2 + i * 2] >= 0x80 && Log[2 + i * 2] <= 0x8F) {
         Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
       }
     }
