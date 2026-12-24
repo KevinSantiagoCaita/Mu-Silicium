@@ -290,6 +290,19 @@ ZumaXhciDxeEntry (
     V = MmioRead32 (Phy + 0x10);
     MmioWrite32 (Phy + 0x10, V | 3U);
 
+    // Tail of exynos_usbcon_init_link (phy-exynos-usbdrd-eusb-super.ko 0x4720..0x479c)
+    ZumaLogMark (0x93, MmioRead32 (Phy + 0x50));
+    ZumaLogMark (0x94, MmioRead32 (Phy + 0x54));
+    ZumaLogMark (0x95, MmioRead32 (Phy + 0x58));
+    ZumaLogMark (0x96, MmioRead32 (Phy + 0x6C));
+
+    MmioWrite32 (Phy + 0x50, MmioRead32 (Phy + 0x50) & ~1U);
+    MmioWrite32 (Phy + 0x58, (MmioRead32 (Phy + 0x58) & ~0x10000000U) | 0x01000000U);
+    MmioWrite32 (Phy + 0x5C, 0x0000FF00U);
+    MmioWrite32 (Phy + 0x60, 0x00000001U);
+    MmioWrite32 (Phy + 0x54, MmioRead32 (Phy + 0x54) | 0x00001111U);
+    MmioWrite32 (Phy + 0x6C, MmioRead32 (Phy + 0x6C) | 0x00070007U);
+
     ZumaLogMark (0x91, MmioRead32 (Phy + 0x04));
     ZumaLogMark (0x92, MmioRead32 (Phy + 0x10));
   }
