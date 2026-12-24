@@ -548,9 +548,13 @@ STATIC EFI_TEXT_CLEAR_SCREEN   mOrigClearScreen      = NULL;
 STATIC EFI_TEXT_STRING         mOrigOutputString     = NULL;
 STATIC EFI_RESET_SYSTEM        mOrigResetSystem      = NULL;
 STATIC EFI_LOCATE_PROTOCOL     mOrigLocateProtocol   = NULL;
+STATIC EFI_HANDLE_PROTOCOL     mOrigHandleProtocol   = NULL;
+STATIC EFI_OPEN_PROTOCOL       mOrigOpenProtocol     = NULL;
+STATIC EFI_LOCATE_HANDLE_BUFFER mOrigLocateHandleBuf = NULL;
 STATIC BOOLEAN                 mInBootAa64           = FALSE;
 STATIC BOOLEAN                 mInOwnPrint           = FALSE;
 STATIC UINTN                   mLpCount              = 0;
+STATIC UINTN                   mHpCount              = 0;
 
 STATIC
 EFI_STATUS
@@ -669,6 +673,80 @@ HookLocateProtocol (
 STATIC
 EFI_STATUS
 EFIAPI
+HookHandleProtocol (
+  IN  EFI_HANDLE  Handle,
+  IN  EFI_GUID    *Protocol,
+  OUT VOID        **Interface
+  )
+{
+  EFI_STATUS  St;
+
+  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 12)) {
+    mInOwnPrint = TRUE;
+    mHpCount++;
+    Print (L"[HP%d] %g ... ", mHpCount, Protocol);
+    St = mOrigHandleProtocol (Handle, Protocol, Interface);
+    Print (L"%r\n", St);
+    mInOwnPrint = FALSE;
+    return St;
+  }
+  return mOrigHandleProtocol (Handle, Protocol, Interface);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookOpenProtocol (
+  IN  EFI_HANDLE  Handle,
+  IN  EFI_GUID    *Protocol,
+  OUT VOID        **Interface OPTIONAL,
+  IN  EFI_HANDLE  AgentHandle,
+  IN  EFI_HANDLE  ControllerHandle,
+  IN  UINT32      Attributes
+  )
+{
+  EFI_STATUS  St;
+
+  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 12)) {
+    mInOwnPrint = TRUE;
+    mHpCount++;
+    Print (L"[OP%d] %g ... ", mHpCount, Protocol);
+    St = mOrigOpenProtocol (Handle, Protocol, Interface, AgentHandle, ControllerHandle, Attributes);
+    Print (L"%r\n", St);
+    mInOwnPrint = FALSE;
+    return St;
+  }
+  return mOrigOpenProtocol (Handle, Protocol, Interface, AgentHandle, ControllerHandle, Attributes);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookLocateHandleBuf (
+  IN     EFI_LOCATE_SEARCH_TYPE  SearchType,
+  IN     EFI_GUID                *Protocol OPTIONAL,
+  IN     VOID                    *SearchKey OPTIONAL,
+  OUT    UINTN                   *NoHandles,
+  OUT    EFI_HANDLE              **Buffer
+  )
+{
+  EFI_STATUS  St;
+
+  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 12)) {
+    mInOwnPrint = TRUE;
+    mHpCount++;
+    Print (L"[LH%d] %g ... ", mHpCount, (Protocol != NULL) ? Protocol : &gEfiBlockIoProtocolGuid);
+    St = mOrigLocateHandleBuf (SearchType, Protocol, SearchKey, NoHandles, Buffer);
+    Print (L"%r (%d)\n", St, (NoHandles != NULL && !EFI_ERROR (St)) ? *NoHandles : 0);
+    mInOwnPrint = FALSE;
+    return St;
+  }
+  return mOrigLocateHandleBuf (SearchType, Protocol, SearchKey, NoHandles, Buffer);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
 HookClearScreen (
   IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This
   )
@@ -776,6 +854,18 @@ TryBootWindowsFromFs (
       if (mOrigLocateProtocol == NULL) {
         mOrigLocateProtocol = gBS->LocateProtocol;
         gBS->LocateProtocol = HookLocateProtocol;
+      }
+      if (mOrigHandleProtocol == NULL) {
+        mOrigHandleProtocol = gBS->HandleProtocol;
+        gBS->HandleProtocol = HookHandleProtocol;
+      }
+      if (mOrigOpenProtocol == NULL) {
+        mOrigOpenProtocol = gBS->OpenProtocol;
+        gBS->OpenProtocol = HookOpenProtocol;
+      }
+      if (mOrigLocateHandleBuf == NULL) {
+        mOrigLocateHandleBuf = gBS->LocateHandleBuffer;
+        gBS->LocateHandleBuffer = HookLocateHandleBuf;
       }
       mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
