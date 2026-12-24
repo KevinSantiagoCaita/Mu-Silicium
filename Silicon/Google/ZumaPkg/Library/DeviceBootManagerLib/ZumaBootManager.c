@@ -546,7 +546,11 @@ STATIC EFI_EXIT_BOOT_SERVICES  mOrigExitBootServices = NULL;
 STATIC EFI_GET_VARIABLE        mOrigGetVariable      = NULL;
 STATIC EFI_TEXT_CLEAR_SCREEN   mOrigClearScreen      = NULL;
 STATIC EFI_TEXT_STRING         mOrigOutputString     = NULL;
+STATIC EFI_RESET_SYSTEM        mOrigResetSystem      = NULL;
+STATIC EFI_LOCATE_PROTOCOL     mOrigLocateProtocol   = NULL;
 STATIC BOOLEAN                 mInBootAa64           = FALSE;
+STATIC BOOLEAN                 mInOwnPrint           = FALSE;
+STATIC UINTN                   mLpCount              = 0;
 
 STATIC
 EFI_STATUS
@@ -575,7 +579,8 @@ HookGetVariable (
 {
   EFI_STATUS  St;
 
-  if (mInBootAa64) {
+  if (mInBootAa64 && !mInOwnPrint) {
+    mInOwnPrint = TRUE;
     BmBar (8, 0xFFFF8000U); // ORANGE: GetVariable entered
     Print (L"[GV] %s ... ", (VariableName != NULL) ? VariableName : L"(null)");
     if ((VariableName != NULL) && (StrCmp (VariableName, L"SetupMode") == 0)) {
@@ -584,9 +589,11 @@ HookGetVariable (
         *DataSize      = 1;
         if (Attributes != NULL) { *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS; }
         Print (L"Spoof 1\n");
+        mInOwnPrint = FALSE;
         return EFI_SUCCESS;
       }
       if (DataSize != NULL) { *DataSize = 1; }
+      mInOwnPrint = FALSE;
       return EFI_BUFFER_TOO_SMALL;
     }
     if ((VariableName != NULL) && (StrCmp (VariableName, L"SecureBoot") == 0)) {
@@ -595,16 +602,66 @@ HookGetVariable (
         *DataSize      = 1;
         if (Attributes != NULL) { *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS; }
         Print (L"Spoof 0\n");
+        mInOwnPrint = FALSE;
         return EFI_SUCCESS;
       }
       if (DataSize != NULL) { *DataSize = 1; }
+      mInOwnPrint = FALSE;
       return EFI_BUFFER_TOO_SMALL;
     }
+    mInOwnPrint = FALSE;
   }
   St = mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
-  if (mInBootAa64) {
+  if (mInBootAa64 && !mInOwnPrint) {
+    mInOwnPrint = TRUE;
     BmBar (11, 0xFF8000FFU); // PURPLE: GetVariable returned
     Print (L"%r\n", St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+VOID
+EFIAPI
+HookResetSystem (
+  IN EFI_RESET_TYPE  ResetType,
+  IN EFI_STATUS      ResetStatus,
+  IN UINTN           DataSize,
+  IN VOID            *ResetData OPTIONAL
+  )
+{
+  if (mInBootAa64) {
+    BmBar (12, 0xFFFF0000U); // RED: ResetSystem called!
+    if (!mInOwnPrint) {
+      mInOwnPrint = TRUE;
+      Print (L"[RS] ResetSystem type=%d status=%r\n", ResetType, ResetStatus);
+      mInOwnPrint = FALSE;
+    }
+    while (TRUE) {
+      __asm__ volatile ("wfi");
+    }
+  }
+  mOrigResetSystem (ResetType, ResetStatus, DataSize, ResetData);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookLocateProtocol (
+  IN  EFI_GUID  *Protocol,
+  IN  VOID      *Registration OPTIONAL,
+  OUT VOID      **Interface
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigLocateProtocol (Protocol, Registration, Interface);
+  if (mInBootAa64 && !mInOwnPrint && (mLpCount < 10)) {
+    mInOwnPrint = TRUE;
+    mLpCount++;
+    Print (L"[LP%d] %g -> %r\n", mLpCount, Protocol, St);
+    mInOwnPrint = FALSE;
   }
   return St;
 }
@@ -631,8 +688,8 @@ HookOutputString (
   IN CHAR16                           *String
   )
 {
-  if (mInBootAa64) {
-    BmBar (9, 0xFF00FF80U); // MINT: OutputString called!
+  if (mInBootAa64 && !mInOwnPrint) {
+    BmBar (9, 0xFF00FF80U); // MINT: real OutputString from BOOTAA64.EFI!
   }
   return mOrigOutputString (This, String);
 }
@@ -711,6 +768,14 @@ TryBootWindowsFromFs (
       if ((gST->ConOut != NULL) && (mOrigOutputString == NULL)) {
         mOrigOutputString        = gST->ConOut->OutputString;
         gST->ConOut->OutputString = HookOutputString;
+      }
+      if (mOrigResetSystem == NULL) {
+        mOrigResetSystem = gRT->ResetSystem;
+        gRT->ResetSystem = HookResetSystem;
+      }
+      if (mOrigLocateProtocol == NULL) {
+        mOrigLocateProtocol = gBS->LocateProtocol;
+        gBS->LocateProtocol = HookLocateProtocol;
       }
       mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
