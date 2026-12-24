@@ -59,11 +59,18 @@
   # Stage 1: PlatformUfsLib deferred to Stage 4 (Zuma UFS PHY calibration)
 
   #
-  # Boot manager: there is no UART on shiba, so print bring-up state to the
-  # framebuffer console and halt instead of shutting down when nothing boots.
+  # Boot manager: print bring-up state to framebuffer console and halt.
   #
   DeviceBootManagerLib|ZumaPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
   NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
+
+  #
+  # Persistent logging: mirror all SerialPort/DEBUG/exception output to
+  # Linux pstore console-ramoops-0 at 0xFD3FF000 so logs are readable over
+  # ADB after reboot without taking photos.
+  #
+  SerialPortLib|ZumaPkg/Library/RamoopsSerialPortLib/RamoopsSerialPortLib.inf
+  DebugLib|MdePkg/Library/BaseDebugLibSerialPort/BaseDebugLibSerialPort.inf
 
 [Components]
   #

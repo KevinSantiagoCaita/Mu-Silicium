@@ -63,11 +63,77 @@
 //
 // Persistent RAM log buffer (ramoops/pstore, 4 MiB).
 // Live DTB: ramoops_mem@fd3ff000
-// Readable after rebooting back to Android at /sys/fs/pstore/.
+//   console-size = 0x200000 (0xFD3FF000 .. 0xFD5FEFFF) -> /sys/fs/pstore/console-ramoops-0
+//   pmsg-size    = 0x200000 (0xFD5FF000 .. 0xFD7FEFFF) -> ZumaLogMark tail @ 0xFD7FE000
 //
 #define ZUMA_RAMOOPS_BASE              0xFD3FF000U
 #define ZUMA_RAMOOPS_SIZE              0x00400000U
+#define ZUMA_RAMOOPS_CONSOLE_SIZE      0x00200000U
+#define ZUMA_RAMOOPS_CONSOLE_HDR_SIZE  12U
+#define ZUMA_RAMOOPS_CONSOLE_DATA_MAX  (ZUMA_RAMOOPS_CONSOLE_SIZE - ZUMA_RAMOOPS_CONSOLE_HDR_SIZE)
+#define ZUMA_RAMOOPS_DBGC_SIG          0x43474244U /* "DBGC" - Linux persistent_ram_buffer */
 #define ZUMA_LOG_MAGIC                 0x53484231U /* "SHB1" */
+
+STATIC inline
+VOID
+ZumaRamoopsReset (
+  VOID
+  )
+{
+  volatile UINT32  *Hdr = (volatile UINT32 *)(UINTN)ZUMA_RAMOOPS_BASE;
+
+  Hdr[0] = ZUMA_RAMOOPS_DBGC_SIG;
+  Hdr[1] = 0; /* start */
+  Hdr[2] = 0; /* size  */
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+STATIC inline
+UINTN
+ZumaRamoopsWrite (
+  IN CONST UINT8  *Buffer,
+  IN UINTN        NumberOfBytes
+  )
+{
+  volatile UINT32  *Hdr  = (volatile UINT32 *)(UINTN)ZUMA_RAMOOPS_BASE;
+  volatile UINT8   *Data = (volatile UINT8 *)(UINTN)(ZUMA_RAMOOPS_BASE + ZUMA_RAMOOPS_CONSOLE_HDR_SIZE);
+  UINT32           Start;
+  UINT32           Size;
+  UINTN            i;
+
+  if ((Buffer == NULL) || (NumberOfBytes == 0)) {
+    return 0;
+  }
+
+  if (Hdr[0] != ZUMA_RAMOOPS_DBGC_SIG) {
+    Hdr[0] = ZUMA_RAMOOPS_DBGC_SIG;
+    Hdr[1] = 0;
+    Hdr[2] = 0;
+  }
+
+  Start = Hdr[1];
+  Size  = Hdr[2];
+  if ((Start >= ZUMA_RAMOOPS_CONSOLE_DATA_MAX) || (Size > ZUMA_RAMOOPS_CONSOLE_DATA_MAX)) {
+    Start = 0;
+    Size  = 0;
+  }
+
+  for (i = 0; i < NumberOfBytes; i++) {
+    UINT32  Pos = (Start + Size) % ZUMA_RAMOOPS_CONSOLE_DATA_MAX;
+    Data[Pos] = Buffer[i];
+    if (Size < ZUMA_RAMOOPS_CONSOLE_DATA_MAX) {
+      Size++;
+    } else {
+      Start = (Start + 1) % ZUMA_RAMOOPS_CONSOLE_DATA_MAX;
+    }
+  }
+
+  Hdr[1] = Start;
+  Hdr[2] = Size;
+  __asm__ volatile ("dsb sy" ::: "memory");
+
+  return NumberOfBytes;
+}
 
 STATIC inline
 VOID

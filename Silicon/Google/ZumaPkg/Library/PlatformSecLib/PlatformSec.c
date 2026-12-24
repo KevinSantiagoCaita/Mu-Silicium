@@ -87,6 +87,8 @@ PlatformInitialize (
   VOID
   )
 {
+  ZumaRamoopsReset ();
+  ZumaRamoopsWrite ((CONST UINT8 *)"=== Zuma UEFI (shiba) boot ===\n", 31);
   ZumaLogMark (0x01, 0xCAFEBABE);
   ZumaPaintFramebuffer (0x00FF0000); // Stage A: red
   ZumaRearmDeconTrigger ();
