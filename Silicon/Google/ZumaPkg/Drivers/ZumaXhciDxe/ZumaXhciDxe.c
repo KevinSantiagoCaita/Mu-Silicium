@@ -51,6 +51,7 @@
 
 #define MAX77759_ADDR          0x25U
 #define MAX77759_CHRG_ADDR     0x69U
+#define EUSB_REPEATER_ADDR     0x3EU
 #define CHG_CNFG_00            0xB9U
 #define CHG_CNFG_18            0xCBU
 #define TCPC_VENDOR_ID         0x00U
@@ -208,6 +209,25 @@ ZumaTcpcProbeAndSetDfp (
         }
         ZumaLogMark (0x89, (UINT32)I2cReadReg (Base, MAX77759_CHRG_ADDR, CHG_CNFG_00));
         ZumaLogMark (0x8A, (UINT32)TcpcReadReg (Base, TCPC_POWER_STATUS));
+      }
+    }
+
+    // 5. Probe samsung,eusb-repeater @ 0x3E (reg 0x50..0x53; 0x40 = Disabled mode!)
+    {
+      INT32  R50 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U);
+      INT32  R51 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x51U);
+      INT32  R52 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x52U);
+      INT32  R53 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x53U);
+      ZumaLogMark (0x8B, (UINT32)R50);
+      ZumaLogMark (0x8C, (UINT32)R51);
+      ZumaLogMark (0x8D, (UINT32)R52);
+      ZumaLogMark (0x8E, (UINT32)R53);
+      if (R50 == 0x40) {
+        I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x50U, 0x00U);
+        for (Delay = 0; Delay < 500000; Delay++) {
+          __asm__ volatile ("yield");
+        }
+        ZumaLogMark (0x8F, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
       }
     }
   }
