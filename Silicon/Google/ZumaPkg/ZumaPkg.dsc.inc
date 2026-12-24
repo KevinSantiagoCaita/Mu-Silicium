@@ -63,6 +63,7 @@
   #
   DeviceBootManagerLib|ZumaPkg/Library/DeviceBootManagerLib/DeviceBootManagerLib.inf
   NonDiscoverableDeviceRegistrationLib|MdeModulePkg/Library/NonDiscoverableDeviceRegistrationLib/NonDiscoverableDeviceRegistrationLib.inf
+  IoMmuLib|ZumaPkg/Library/IoMmuLibNull/IoMmuLibNull.inf
 
   #
   # Persistent logging: mirror all SerialPort/DEBUG/exception output to

@@ -143,6 +143,7 @@ jobs:
               print("UsbHcMem.c already patched")
           PY
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
+          rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe
 
       - name: Build shiba (RELEASE)
         env:
