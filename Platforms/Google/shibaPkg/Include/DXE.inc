@@ -31,7 +31,7 @@
   INF ZumaPkg/Drivers/ZumaChipInfoDxe/ZumaChipInfoDxe.inf
   INF ZumaPkg/Drivers/ZumaXhciDxe/ZumaXhciDxe.inf
   INF MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
-  # Stage 2m: XhciDxe paused to test if USBCMD.HCRST kills 0x11210000
+  INF MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbBusDxe/UsbBusDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf

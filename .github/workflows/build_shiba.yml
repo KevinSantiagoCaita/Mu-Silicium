@@ -61,6 +61,27 @@ jobs:
           restore-keys: |
             build-shiba-
 
+      - name: Patch XhciDxe to skip USBCMD.HCRST (Stage 2o)
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c")
+          src = p.read_text()
+          marker = "/* ZUMA_SKIP_HCRST */"
+          if marker not in src:
+              m = re.search(r'(EFI_STATUS\s+XhcResetHC\s*\([^)]*\)\s*\{)', src)
+              assert m, "XhcResetHC not found in XhciReg.c"
+              patch = m.group(1) + f"\n  {marker}\n  return EFI_SUCCESS;\n"
+              src = src[:m.start()] + patch + src[m.end():]
+              p.write_text(src)
+              print("Patched XhcResetHC successfully")
+          else:
+              print("XhcResetHC already patched")
+          for line in src[src.find("XhcResetHC"):src.find("XhcResetHC")+300].splitlines():
+              print(line)
+          PY
+          rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
+
       - name: Build shiba (RELEASE)
         env:
           CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
