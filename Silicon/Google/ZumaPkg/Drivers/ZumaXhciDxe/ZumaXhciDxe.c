@@ -54,6 +54,9 @@
 #define TCPC_ROLE_CONTROL      0x1AU
 #define TCPC_CC_STATUS         0x1DU
 #define TCPC_POWER_STATUS      0x1EU
+#define TCPC_COMMAND           0x23U
+#define TCPC_CMD_DIS_SINK_VBUS 0x55U
+#define TCPC_CMD_SRC_VBUS_DEF  0x77U
 
 STATIC
 BOOLEAN
@@ -159,11 +162,29 @@ ZumaTcpcProbeAndSetDfp (
   ZumaLogMark (0x82, (UINT32)Cc);
   ZumaLogMark (0x83, (UINT32)Pwr);
 
-  // Only flip ROLE_CONTROL if MAX77759 vendor ID responds (0x6A).
+  // Only flip ROLE_CONTROL / VBUS if MAX77759 vendor ID responds (0x6A).
   if (Vid == 0x6A) {
-    // CC1=Rp (01), CC2=Rp (01), Rp=Default (00), DRP=0 => 0x05 (DFP host)
-    BOOLEAN  Ok = TcpcWriteReg (Base, TCPC_ROLE_CONTROL, 0x05U);
+    UINT32   Delay;
+    BOOLEAN  Ok;
+
+    // 1. Disable sink VBUS path
+    TcpcWriteReg (Base, TCPC_COMMAND, TCPC_CMD_DIS_SINK_VBUS);
+    for (Delay = 0; Delay < 500000; Delay++) {
+      __asm__ volatile ("yield");
+    }
+
+    // 2. CC1=Rp (01), CC2=Rp (01), Rp=Default (00), DRP=0 => 0x05 (DFP host)
+    Ok = TcpcWriteReg (Base, TCPC_ROLE_CONTROL, 0x05U);
     ZumaLogMark (0x84, Ok ? (UINT32)TcpcReadReg (Base, TCPC_ROLE_CONTROL) : 0xDEAD0001U);
+
+    // 3. Source VBUS Default Voltage (5V)
+    TcpcWriteReg (Base, TCPC_COMMAND, TCPC_CMD_SRC_VBUS_DEF);
+    for (Delay = 0; Delay < 2000000; Delay++) {
+      __asm__ volatile ("yield");
+    }
+
+    ZumaLogMark (0x85, (UINT32)TcpcReadReg (Base, TCPC_POWER_STATUS));
+    ZumaLogMark (0x86, (UINT32)TcpcReadReg (Base, TCPC_CC_STATUS));
   }
 }
 
