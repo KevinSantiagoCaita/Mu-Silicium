@@ -388,7 +388,8 @@ DeviceBootManagerUnableToBoot (
         UsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
         Blk   = CountHandles (&gEfiBlockIoProtocolGuid);
         Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
-        Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d\n", UsbIo, Blk, Fs);
+        Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d USBSTS=0x%08x\n",
+               UsbIo, Blk, Fs, MmioRead32 (OpBase + 0x04));
         if (Blk > 0) {
           PrintPartitionTable ();
         }
