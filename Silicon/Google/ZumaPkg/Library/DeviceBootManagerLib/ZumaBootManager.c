@@ -506,13 +506,16 @@ DeviceBootManagerUnableToBoot (
   )
 {
   UINT32     OpBase;
+  UINT32     RtBase;
   UINT32     LastP1;
   UINT32     LastP2;
+  UINT64     LastErdp;
   UINTN      LastUsbIo;
   UINTN      LastBlk;
   UINTN      LastFs;
   UINT32     P1;
   UINT32     P2;
+  UINT64     Erdp;
   UINTN      UsbIo;
   UINTN      Blk;
   UINTN      Fs;
@@ -530,9 +533,11 @@ DeviceBootManagerUnableToBoot (
   }
 
   OpBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
+  RtBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x18U) & ~0x1FU);
   DumpXhciState (L"BOOT", OpBase);
   LastP1    = MmioRead32 (OpBase + 0x400);
   LastP2    = MmioRead32 (OpBase + 0x410);
+  LastErdp  = ((UINT64)MmioRead32 (RtBase + 0x3CU) << 32) | MmioRead32 (RtBase + 0x38U);
   LastUsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
   LastBlk   = CountHandles (&gEfiBlockIoProtocolGuid);
   LastFs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
@@ -547,31 +552,47 @@ DeviceBootManagerUnableToBoot (
     Tick++;
     P1    = MmioRead32 (OpBase + 0x400);
     P2    = MmioRead32 (OpBase + 0x410);
+    Erdp  = ((UINT64)MmioRead32 (RtBase + 0x3CU) << 32) | MmioRead32 (RtBase + 0x38U);
     UsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
     Blk   = CountHandles (&gEfiBlockIoProtocolGuid);
     Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
+
+    if (Erdp != LastErdp) {
+      UINT64  Erstba = ((UINT64)MmioRead32 (RtBase + 0x34U) << 32) | MmioRead32 (RtBase + 0x30U);
+      if (Erstba != 0) {
+        volatile UINT64  *Erst  = (volatile UINT64 *)(UINTN)Erstba;
+        UINT64           Seg0   = Erst[0];
+        UINT32           SegSz  = (UINT32)Erst[1];
+        UINT64           NewPtr = Erdp & ~0xFULL;
+        UINT64           OldPtr = LastErdp & ~0xFULL;
+        if ((Seg0 != 0) && (NewPtr >= Seg0) && (NewPtr < Seg0 + (UINT64)SegSz * 16ULL)) {
+          UINT32  NewIdx = (UINT32)((NewPtr - Seg0) / 16ULL);
+          UINT32  OldIdx = ((OldPtr >= Seg0) && (OldPtr < Seg0 + (UINT64)SegSz * 16ULL))
+                           ? (UINT32)((OldPtr - Seg0) / 16ULL) : 0;
+          UINT32  k;
+          UINT32  Shown = 0;
+          volatile UINT32  *Ev = (volatile UINT32 *)(UINTN)Seg0;
+          for (k = OldIdx; k != NewIdx && Shown < 12; k = (k + 1) % SegSz, Shown++) {
+            volatile UINT32  *E = Ev + k * 4;
+            Print (L"    EV[%d]: %08x %08x %08x %08x (t=%d cc=%d s=%d)\n",
+                   k, E[0], E[1], E[2], E[3],
+                   (E[3] >> 10) & 0x3F, (E[2] >> 24) & 0xFF, (E[3] >> 24) & 0xFF);
+          }
+        }
+      }
+      LastErdp = Erdp;
+    }
 
     if ((P1 != LastP1) || (P2 != LastP2) || (UsbIo != LastUsbIo) || (Blk != LastBlk) || (Fs != LastFs)) {
       Print (L"    [%d] T=%d P1=0x%08x(CCS=%d,PED=%d) P2=0x%08x UsbIo=%d blk=%d fs=%d\n",
              Tick, (UINT32)mTimerTicks, P1, P1 & 1, (P1 >> 1) & 1, P2, UsbIo, Blk, Fs);
 
-      if ((((P1 & 1) != 0) && ((LastP1 & 1) == 0)) ||
-          (((P2 & 1) != 0) && ((LastP2 & 1) == 0)))
-      {
-        DumpXhciState (L"CCS=1", OpBase);
-        Print (L"    -> Link detected! Re-running ConnectAll()...\n");
-        EfiBootManagerConnectAll ();
-        UsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
-        Blk   = CountHandles (&gEfiBlockIoProtocolGuid);
-        Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
-        Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d\n", UsbIo, Blk, Fs);
-        DumpXhciState (L"POST", OpBase);
-        if (Blk > 0) {
-          PrintPartitionTable ();
-        }
-      } else if (((P1 & 2) != 0) && !DumpedPed) {
+      if (((P1 & 2) != 0) && !DumpedPed) {
         DumpedPed = TRUE;
         DumpXhciState (L"PED=1", OpBase);
+      }
+      if ((Blk > LastBlk) && (Blk > 0)) {
+        PrintPartitionTable ();
       }
 
       LastP1    = P1;
