@@ -337,6 +337,65 @@ DeviceBootManagerPriorityBoot (
 STATIC volatile UINTN  mTimerTicks = 0;
 
 STATIC
+BOOLEAN
+BmI2cWait (
+  IN UINTN  Base
+  )
+{
+  UINT32  T;
+  UINT32  St;
+
+  for (T = 0; T < 100000; T++) {
+    St = MmioRead32 (Base + 0x24U);
+    if ((St & (1U << 10)) != 0) {
+      MmioWrite32 (Base + 0x24U, St);
+      return FALSE;
+    }
+    if ((St & (1U << 7)) != 0) {
+      MmioWrite32 (Base + 0x24U, St);
+      return TRUE;
+    }
+    __asm__ volatile ("yield");
+  }
+  return FALSE;
+}
+
+STATIC
+INT32
+BmI2cRead (
+  IN UINT8  Addr,
+  IN UINT8  Reg
+  )
+{
+  UINTN   Base = ZUMA_HSI2C_TCPC_BASE;
+  UINT32  T;
+
+  MmioWrite32 (Base + 0x24U, 0xFFFFFFFFU);
+  MmioWrite32 (Base + 0x70U, ((UINT32)Addr << 10));
+  MmioWrite32 (Base + 0x40U, MmioRead32 (Base + 0x40U) | (1U << 31));
+  MmioWrite32 (Base + 0x00U, (1U << 7) | (1U << 3) | 1U);
+  MmioWrite32 (Base + 0x44U, 1U);
+  MmioWrite32 (Base + 0x34U, Reg);
+  MmioWrite32 (Base + 0x44U, (1U << 31) | 1U);
+  if (!BmI2cWait (Base)) {
+    return -1;
+  }
+  MmioWrite32 (Base + 0x24U, 0xFFFFFFFFU);
+  MmioWrite32 (Base + 0x00U, (1U << 6) | (1U << 3) | 1U);
+  MmioWrite32 (Base + 0x44U, (1U << 31) | (1U << 17) | (1U << 16) | 1U);
+  if (!BmI2cWait (Base)) {
+    return -2;
+  }
+  for (T = 0; T < 50000; T++) {
+    if ((MmioRead32 (Base + 0x30U) & (1U << 24)) == 0) {
+      return (INT32)(MmioRead32 (Base + 0x38U) & 0xFFU);
+    }
+    __asm__ volatile ("yield");
+  }
+  return -3;
+}
+
+STATIC
 VOID
 EFIAPI
 ZumaTimerTick (
@@ -369,6 +428,10 @@ DumpXhciState (
 
   Print (L"    [%s] T=%d USBCMD=0x%x USBSTS=0x%x IMAN=0x%x\n",
          Label, (UINT32)mTimerTicks, MmioRead32 (OpBase + 0x00U), Usbsts, Iman);
+  Print (L"       TUSB: 60=0x%x B2=0x%x A3=0x%x A4=0x%x B7=0x%x TCPC93=0x%x\n",
+         BmI2cRead (0x3EU, 0x60U), BmI2cRead (0x3EU, 0xB2U),
+         BmI2cRead (0x3EU, 0xA3U), BmI2cRead (0x3EU, 0xA4U),
+         BmI2cRead (0x3EU, 0xB7U), BmI2cRead (0x25U, 0x93U));
   Print (L"       DCBAAP=0x%lx Slot1=0x%lx CRCR=0x%lx ERDP=0x%lx\n",
          Dcbaap, Slot1, Crcr, Erdp);
   if (Erstba != 0) {
