@@ -339,16 +339,8 @@ ZumaXhciDxeEntry (
 
       // 1. Hold reset/power
       MmioWrite32 (Eusb + 0x00, MmioRead32 (Eusb + 0x00) | 0x33U);
-      // 2. refclk 19.2 MHz (0x4224..0x4230)
-      Ev = MmioRead32 (Eusb + 0x04) | 0x400U;
-      MmioWrite32 (Eusb + 0x04, (Ev & ~0x70U) | 0x20U);
-      // 3. PLL mult 0x120 @ bits [19:8] (0x4234..0x424c)
-      Ev = MmioRead32 (Eusb + 0x08);
-      MmioWrite32 (Eusb + 0x08, (Ev & ~0x000FFF00U) | (0x120U << 8));
-      // 4. eusb + 0x0C bits [11:8] = 0x1 (0x4250..0x4268)
-      Ev = MmioRead32 (Eusb + 0x0C);
-      MmioWrite32 (Eusb + 0x0C, (Ev & ~0x00000F00U) | 0x100U);
-      // 5. Clear [6:0] of +0x08, [2:1] of +0x14, bit 6 of +0x20 (0x4280..0x42cc)
+      // Stage 2ba: Preserve ABL's proven 480Mbps refclk/PLL (+0x04, +0x08, +0x0C)!
+      // (Only clear [6:0] of +0x08, [2:1] of +0x14, bit 6 of +0x20 per eusb_initiate)
       MmioWrite32 (Eusb + 0x08, MmioRead32 (Eusb + 0x08) & ~0x7FU);
       MmioWrite32 (Eusb + 0x14, MmioRead32 (Eusb + 0x14) & ~0x06U);
       MmioWrite32 (Eusb + 0x20, MmioRead32 (Eusb + 0x20) & ~0x40U);
@@ -408,15 +400,15 @@ ZumaXhciDxeEntry (
     MmioWrite32 (Core + 0x30, 0x81201988U); // exact live Android GUCTL1
 
     V = MmioRead32 (Core + 0x100); // GUSB2PHYCFG0
-    MmioWrite32 (Core + 0x100, 0x00101408U); // Stage 2az: test 16-bit UTMI (PHYIF=1, USBTRDTIM=5)
+    MmioWrite32 (Core + 0x100, 0x00102400U); // exact live Android Host value (ENBLSLPM=0, SUSPHY=0)
 
     V = MmioRead32 (Core + 0x1C0); // GUSB3PIPECTL0
     MmioWrite32 (Core + 0x1C0, 0x01021002U); // exact live Android GUSB3PIPECTL0 (bit 28 = 0)
   }
 
-  // Flip GCTL.PRTCAPDIR -> Host mode (1) and set DSBLCLKGTNG (bit 0) for Host stability
+  // Flip GCTL.PRTCAPDIR -> Host mode (1)
   Gctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL);
-  Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST | 1U;
+  Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST;
   MmioWrite32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL, Gctl);
 
   // Stage 2as: Now re-enable TUSB2E11 (0x3E:0xB2 = 0x00) while DWC3 & eUSB2 are in Host mode,
