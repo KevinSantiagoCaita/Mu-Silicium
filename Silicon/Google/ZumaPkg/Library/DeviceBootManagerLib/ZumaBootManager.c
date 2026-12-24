@@ -253,13 +253,24 @@ PrintStatus (
          CountHandles (&gEfiUsbIoProtocolGuid));
 
   {
-    UINT32  OpBase;
-    UINT32  i;
+    STATIC BOOLEAN  TestedUsb = FALSE;
+    UINT32          OpBase;
+    UINT32          i;
+    UINT32          P1;
+    UINT32          P2;
+    UINT32          LastP1;
+    UINT32          LastP2;
 
     Print (L"    S2MPU +00=0x%08x +04=0x%08x +20=0x%08x\n",
            MmioRead32 (0x11070000U + 0x00),
            MmioRead32 (0x11070000U + 0x04),
            MmioRead32 (0x11070000U + 0x20));
+
+    Print (L"    PHY2 +0C=0x%08x +10=0x%08x +50=0x%08x +58=0x%08x\n",
+           MmioRead32 (ZUMA_USB_PHY_BASE + 0x0C),
+           MmioRead32 (ZUMA_USB_PHY_BASE + 0x10),
+           MmioRead32 (ZUMA_USB_PHY_BASE + 0x50),
+           MmioRead32 (ZUMA_USB_PHY_BASE + 0x58));
 
     Print (L"    HOST GCTL=0x%08x (PRTCAP=%d) GSTS=0x%08x (CURMOD=%d)\n",
            MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110),
@@ -283,11 +294,58 @@ PrintStatus (
     Print (L"    POST-RS USBCMD=0x%08x USBSTS=0x%08x\n",
            MmioRead32 (OpBase + 0x00),
            MmioRead32 (OpBase + 0x04));
+    LastP1 = MmioRead32 (OpBase + 0x400);
+    LastP2 = MmioRead32 (OpBase + 0x410);
     Print (L"    PORT1=0x%08x (CCS=%d) PORT2=0x%08x (CCS=%d)\n",
-           MmioRead32 (OpBase + 0x400),
-           MmioRead32 (OpBase + 0x400) & 1,
-           MmioRead32 (OpBase + 0x410),
-           MmioRead32 (OpBase + 0x410) & 1);
+           LastP1, LastP1 & 1, LastP2, LastP2 & 1);
+
+    if (!TestedUsb) {
+      UINT32  Step;
+      TestedUsb = TRUE;
+
+      // Also test setting PHY +0x10 |= 3 (from exynos_usbcon_init_link) and polling
+      Print (L"    Polling PORT1/2 for ~8s (flip tablet to device if ready)...\n");
+      for (Step = 0; Step < 20; Step++) {
+        for (i = 0; i < 4000000; i++) {
+          __asm__ volatile ("yield");
+        }
+        P1 = MmioRead32 (OpBase + 0x400);
+        P2 = MmioRead32 (OpBase + 0x410);
+        if (P1 != LastP1 || P2 != LastP2) {
+          Print (L"    [%d] P1=0x%08x(CCS=%d) P2=0x%08x(CCS=%d)\n",
+                 Step, P1, P1 & 1, P2, P2 & 1);
+          LastP1 = P1;
+          LastP2 = P2;
+        }
+      }
+
+      // Now test HCRST directly to confirm whether HCRST zeroes 0x11210000!
+      Print (L"    Testing HCRST...\n");
+      MmioWrite32 (OpBase + 0x00, MmioRead32 (OpBase + 0x00) & ~1U);
+      for (i = 0; i < 1000000; i++) {
+        if ((MmioRead32 (OpBase + 0x04) & 1U) != 0) {
+          break;
+        }
+        __asm__ volatile ("yield");
+      }
+      Print (L"    PRE-HCRST  USBCMD=0x%08x USBSTS=0x%08x\n",
+             MmioRead32 (OpBase + 0x00),
+             MmioRead32 (OpBase + 0x04));
+
+      MmioWrite32 (OpBase + 0x00, MmioRead32 (OpBase + 0x00) | (1U << 1));
+      for (i = 0; i < 2000000; i++) {
+        __asm__ volatile ("yield");
+      }
+      Print (L"    POST-HCRST GSNPSID=0x%08x CAPL=0x%08x\n",
+             MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC120),
+             MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00));
+      Print (L"    POST-HCRST GCTL=0x%08x GSTS=0x%08x\n",
+             MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110),
+             MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC118));
+      Print (L"    POST-HCRST USBCMD=0x%08x USBSTS=0x%08x\n",
+             MmioRead32 (OpBase + 0x00),
+             MmioRead32 (OpBase + 0x04));
+    }
   }
 
   ZumaLogMark (0x57, 0xCAFE0002);
