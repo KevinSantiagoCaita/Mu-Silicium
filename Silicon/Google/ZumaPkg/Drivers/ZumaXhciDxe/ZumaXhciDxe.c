@@ -224,6 +224,18 @@ ZumaTcpcProbeAndSetDfp (
       }
     }
 
+    // 4b. Stage 2aj: MAX77759 reg 0x93 = D+/D- data path switches!
+    // (Disassembled from tcpci_max77759.ko enable_data_path_locked: 0x09 = ON, 0x00 = OFF)
+    {
+      INT32  SwBefore = TcpcReadReg (Base, 0x93U);
+      ZumaLogMark (0xB0, (UINT32)SwBefore);
+      TcpcWriteReg (Base, 0x93U, 0x09U);
+      for (Delay = 0; Delay < 500000; Delay++) {
+        __asm__ volatile ("yield");
+      }
+      ZumaLogMark (0xB1, (UINT32)TcpcReadReg (Base, 0x93U));
+    }
+
     // 5. eusb-repeater @ 0x3E: reg 0xB2 bit 6 (0x40) is Disabled mode!
     // (Disassembled from eusb_repeater.ko eusb_repeater_ctrl @ 0x400)
     {
@@ -237,10 +249,6 @@ ZumaTcpcProbeAndSetDfp (
         ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
       }
       ZumaLogMark (0x8D, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
-      // Stage 2ai: match live Android eusb_repeater values from p8_dev.txt
-      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x50U, 0x0AU);
-      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x60U, 0x10U);
-      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0xB6U, 0xC0U);
     }
   }
 }
@@ -299,8 +307,12 @@ ZumaXhciDxeEntry (
     }
     MmioWrite32 (Phy + 0x0C, V & ~1U);
 
+    // Stage 2aj: Disable Device-mode D+ pullup (exynos_usbcon_dp_pullup_en(0) @ 0x48d0)
+    // Clearing bits [1:0] of PHY + 0x10 instead of forcing 0x03 (Device pullup ON).
     V = MmioRead32 (Phy + 0x10);
-    MmioWrite32 (Phy + 0x10, V | 3U);
+    ZumaLogMark (0xB2, V);
+    MmioWrite32 (Phy + 0x10, V & ~3U);
+    ZumaLogMark (0xB3, MmioRead32 (Phy + 0x10));
 
     // Tail of exynos_usbcon_init_link (phy-exynos-usbdrd-eusb-super.ko 0x4720..0x479c)
     ZumaLogMark (0x93, MmioRead32 (Phy + 0x50));
@@ -360,6 +372,8 @@ ZumaXhciDxeEntry (
       ZumaLogMark (0x9D, MmioRead32 (Eusb + 0x00));
       ZumaLogMark (0x9E, MmioRead32 (Eusb + 0x04));
       ZumaLogMark (0x9F, MmioRead32 (Eusb + 0x08));
+      // Live eUSB2 state machine (phy_exynos_eusb_get_eusb_state: 0x1110015C & 0x1F)
+      ZumaLogMark (0xB4, MmioRead32 (Phy + 0x15CU));
     }
   }
 

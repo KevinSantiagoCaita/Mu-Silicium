@@ -239,8 +239,8 @@ PrintStatus (
            CountHandles (&gEfiUsb2HcProtocolGuid),
            CountHandles (&gEfiUsbIoProtocolGuid),
            Count);
-    for (i = 0; i < Count && i < 64; i++) {
-      if (Log[2 + i * 2] >= 0xA0 && Log[2 + i * 2] <= 0xAF) {
+    for (i = 0; i < Count && i < 128; i++) {
+      if (Log[2 + i * 2] >= 0xB0 && Log[2 + i * 2] <= 0xBF) {
         Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
       } else if (Log[2 + i * 2] >= 0x80 && Log[2 + i * 2] <= 0x8F) {
         Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
@@ -278,8 +278,8 @@ PrintStatus (
            MmioRead32 (OpBase + 0x04));
     P1 = MmioRead32 (OpBase + 0x400);
     P2 = MmioRead32 (OpBase + 0x410);
-    Print (L"    PORT1=0x%08x (CCS=%d) PORT2=0x%08x (CCS=%d)\n",
-           P1, P1 & 1, P2, P2 & 1);
+    Print (L"    PORT1=0x%08x (CCS=%d) PORT2=0x%08x (CCS=%d) EUSB_ST=0x%08x\n",
+           P1, P1 & 1, P2, P2 & 1, MmioRead32 (ZUMA_USB_PHY_BASE + 0x15CU));
   }
 
   ZumaLogMark (0x57, 0xCAFE0002);
