@@ -656,12 +656,21 @@ DeviceBootManagerUnableToBoot (
                            ? (UINT32)((OldPtr - Seg0) / 16ULL) : 0;
           UINT32  k;
           UINT32  Shown = 0;
+          STATIC UINT32  TotalT32Err = 0;
           volatile UINT32  *Ev = (volatile UINT32 *)(UINTN)Seg0;
-          for (k = OldIdx; k != NewIdx && Shown < 12; k = (k + 1) % SegSz, Shown++) {
+          for (k = OldIdx; k != NewIdx && Shown < 8; k = (k + 1) % SegSz, Shown++) {
             volatile UINT32  *E = Ev + k * 4;
+            UINT32           T  = (E[3] >> 10) & 0x3F;
+            UINT32           Cc = (E[2] >> 24) & 0xFF;
+            if ((T == 32) && (Cc == 4)) {
+              TotalT32Err++;
+              if (TotalT32Err > 6) {
+                continue;
+              }
+            }
             Print (L"    EV[%d]: %08x %08x %08x %08x (t=%d cc=%d s=%d)\n",
                    k, E[0], E[1], E[2], E[3],
-                   (E[3] >> 10) & 0x3F, (E[2] >> 24) & 0xFF, (E[3] >> 24) & 0xFF);
+                   T, Cc, (E[3] >> 24) & 0xFF);
           }
         }
       }
