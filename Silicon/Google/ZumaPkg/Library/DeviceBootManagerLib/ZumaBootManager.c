@@ -374,12 +374,34 @@ DumpXhciState (
   if (Erstba != 0) {
     volatile UINT64  *Erst = (volatile UINT64 *)(UINTN)Erstba;
     UINT64           Seg0  = Erst[0];
+    UINT32           SegSz = (UINT32)Erst[1];
     if (Seg0 != 0) {
-      volatile UINT32  *Ev = (volatile UINT32 *)(UINTN)Seg0;
-      Print (L"       EV0=[%08x %08x %08x %08x] EV1=[%08x %08x %08x %08x]\n",
-             Ev[0], Ev[1], Ev[2], Ev[3], Ev[4], Ev[5], Ev[6], Ev[7]);
-      Print (L"       EV2=[%08x %08x %08x %08x] EV3=[%08x %08x %08x %08x]\n",
-             Ev[8], Ev[9], Ev[10], Ev[11], Ev[12], Ev[13], Ev[14], Ev[15]);
+      volatile UINT32  *Ev    = (volatile UINT32 *)(UINTN)Seg0;
+      UINT64           Ptr    = Erdp & ~0xFULL;
+      UINT32           CurIdx = ((Ptr >= Seg0) && (Ptr < Seg0 + (UINT64)SegSz * 16ULL))
+                                ? (UINT32)((Ptr - Seg0) / 16ULL) : 0;
+      UINT32           Start  = (CurIdx >= 6) ? (CurIdx - 6) : 0;
+      UINT32           k;
+      Print (L"       Seg0=0x%lx sz=%d cur=%d GFLADJ=0x%08x\n",
+             Seg0, SegSz, CurIdx, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC530U));
+      for (k = Start; k < CurIdx + 2 && k < SegSz; k++) {
+        volatile UINT32  *E = Ev + k * 4;
+        if ((E[0] | E[1] | E[2] | E[3]) != 0) {
+          Print (L"       EV[%d]: %08x %08x %08x %08x (t=%d cc=%d s=%d)\n",
+                 k, E[0], E[1], E[2], E[3],
+                 (E[3] >> 10) & 0x3F, (E[2] >> 24) & 0xFF, (E[3] >> 24) & 0xFF);
+        }
+      }
+      // Also print any earlier Command Completion (t=33) if outside [Start, CurIdx+2)
+      for (k = 0; k < Start && k < SegSz; k++) {
+        volatile UINT32  *E = Ev + k * 4;
+        UINT32           T  = (E[3] >> 10) & 0x3F;
+        if (T == 33 || T == 32) {
+          Print (L"       EV[%d]: %08x %08x %08x %08x (t=%d cc=%d s=%d)\n",
+                 k, E[0], E[1], E[2], E[3],
+                 T, (E[2] >> 24) & 0xFF, (E[3] >> 24) & 0xFF);
+        }
+      }
     }
   }
 
