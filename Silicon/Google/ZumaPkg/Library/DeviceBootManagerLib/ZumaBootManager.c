@@ -25,6 +25,7 @@
 
 #include <Protocol/BlockIo.h>
 #include <Protocol/SimpleFileSystem.h>
+#include <Protocol/Usb2HostController.h>
 
 #include <Zuma.h>
 
@@ -333,28 +334,93 @@ DeviceBootManagerPriorityBoot (
   return EFI_SUCCESS;
 }
 
+STATIC volatile UINTN  mTimerTicks = 0;
+
+STATIC
+VOID
+EFIAPI
+ZumaTimerTick (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  mTimerTicks++;
+}
+
+STATIC
+VOID
+DumpXhciState (
+  IN CONST CHAR16  *Label,
+  IN UINT32        OpBase
+  )
+{
+  UINT32                        RtOff  = MmioRead32 (ZUMA_USB_DWC3_BASE + 0x18U) & ~0x1FU;
+  UINT32                        RtBase = ZUMA_USB_DWC3_BASE + RtOff;
+  UINT64                        Dcbaap = ((UINT64)MmioRead32 (OpBase + 0x34U) << 32) | MmioRead32 (OpBase + 0x30U);
+  UINT64                        Crcr   = ((UINT64)MmioRead32 (OpBase + 0x1CU) << 32) | MmioRead32 (OpBase + 0x18U);
+  UINT64                        Erstba = ((UINT64)MmioRead32 (RtBase + 0x34U) << 32) | MmioRead32 (RtBase + 0x30U);
+  UINT64                        Erdp   = ((UINT64)MmioRead32 (RtBase + 0x3CU) << 32) | MmioRead32 (RtBase + 0x38U);
+  UINT32                        Iman   = MmioRead32 (RtBase + 0x20U);
+  UINT32                        Usbsts = MmioRead32 (OpBase + 0x04U);
+  UINT64                        Slot1  = (Dcbaap != 0) ? ((volatile UINT64 *)(UINTN)Dcbaap)[1] : 0;
+  EFI_USB2_HC_PROTOCOL          *Usb2Hc;
+  EFI_USB_PORT_STATUS           Ps;
+  EFI_STATUS                    St;
+
+  Print (L"    [%s] T=%d USBCMD=0x%x USBSTS=0x%x IMAN=0x%x\n",
+         Label, (UINT32)mTimerTicks, MmioRead32 (OpBase + 0x00U), Usbsts, Iman);
+  Print (L"       DCBAAP=0x%lx Slot1=0x%lx CRCR=0x%lx ERDP=0x%lx\n",
+         Dcbaap, Slot1, Crcr, Erdp);
+  if (Erstba != 0) {
+    volatile UINT64  *Erst = (volatile UINT64 *)(UINTN)Erstba;
+    UINT64           Seg0  = Erst[0];
+    if (Seg0 != 0) {
+      volatile UINT32  *Ev = (volatile UINT32 *)(UINTN)Seg0;
+      Print (L"       EV0=[%08x %08x %08x %08x] EV1=[%08x %08x %08x %08x]\n",
+             Ev[0], Ev[1], Ev[2], Ev[3], Ev[4], Ev[5], Ev[6], Ev[7]);
+      Print (L"       EV2=[%08x %08x %08x %08x] EV3=[%08x %08x %08x %08x]\n",
+             Ev[8], Ev[9], Ev[10], Ev[11], Ev[12], Ev[13], Ev[14], Ev[15]);
+    }
+  }
+
+  Usb2Hc = NULL;
+  St     = gBS->LocateProtocol (&gEfiUsb2HcProtocolGuid, NULL, (VOID **)&Usb2Hc);
+  if (!EFI_ERROR (St) && (Usb2Hc != NULL)) {
+    ZeroMem (&Ps, sizeof (Ps));
+    St = Usb2Hc->GetRootHubPortStatus (Usb2Hc, 0, &Ps);
+    Print (L"       GetPort0: %r PS=0x%04x PCS=0x%04x\n", St, Ps.PortStatus, Ps.PortChangeStatus);
+  }
+}
+
 VOID
 EFIAPI
 DeviceBootManagerUnableToBoot (
   VOID
   )
 {
-  UINT32  OpBase;
-  UINT32  LastP1;
-  UINT32  LastP2;
-  UINTN   LastUsbIo;
-  UINTN   LastBlk;
-  UINTN   LastFs;
-  UINT32  P1;
-  UINT32  P2;
-  UINTN   UsbIo;
-  UINTN   Blk;
-  UINTN   Fs;
-  UINT32  Tick;
-  UINT32  i;
+  UINT32     OpBase;
+  UINT32     LastP1;
+  UINT32     LastP2;
+  UINTN      LastUsbIo;
+  UINTN      LastBlk;
+  UINTN      LastFs;
+  UINT32     P1;
+  UINT32     P2;
+  UINTN      UsbIo;
+  UINTN      Blk;
+  UINTN      Fs;
+  UINT32     Tick;
+  UINT32     i;
+  EFI_EVENT  TimerEv;
+  BOOLEAN    DumpedPed;
 
   PrintStatus (L"no boot option");
   Print (L"    Watching USB ports live (connect device / flip tablet UMS)...\n");
+
+  TimerEv = NULL;
+  if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ZumaTimerTick, NULL, &TimerEv))) {
+    gBS->SetTimer (TimerEv, TimerPeriodic, 1000000); // 100ms
+  }
 
   OpBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
   LastP1    = MmioRead32 (OpBase + 0x400);
@@ -363,6 +429,7 @@ DeviceBootManagerUnableToBoot (
   LastBlk   = CountHandles (&gEfiBlockIoProtocolGuid);
   LastFs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
   Tick      = 0;
+  DumpedPed = FALSE;
 
   while (TRUE) {
     for (i = 0; i < 4000000; i++) {
@@ -377,44 +444,26 @@ DeviceBootManagerUnableToBoot (
     Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
 
     if ((P1 != LastP1) || (P2 != LastP2) || (UsbIo != LastUsbIo) || (Blk != LastBlk) || (Fs != LastFs)) {
-      Print (L"    [%d] P1=0x%08x(CCS=%d) P2=0x%08x(CCS=%d) UsbIo=%d blk=%d fs=%d\n",
-             Tick, P1, P1 & 1, P2, P2 & 1, UsbIo, Blk, Fs);
+      Print (L"    [%d] T=%d P1=0x%08x(CCS=%d,PED=%d) P2=0x%08x UsbIo=%d blk=%d fs=%d\n",
+             Tick, (UINT32)mTimerTicks, P1, P1 & 1, (P1 >> 1) & 1, P2, UsbIo, Blk, Fs);
 
       if ((((P1 & 1) != 0) && ((LastP1 & 1) == 0)) ||
           (((P2 & 1) != 0) && ((LastP2 & 1) == 0)))
       {
+        DumpXhciState (L"CCS=1", OpBase);
         Print (L"    -> Link detected! Re-running ConnectAll()...\n");
         EfiBootManagerConnectAll ();
         UsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
         Blk   = CountHandles (&gEfiBlockIoProtocolGuid);
         Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
-        Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d USBSTS=0x%08x\n",
-               UsbIo, Blk, Fs, MmioRead32 (OpBase + 0x04));
-        {
-          UINT32  RtOff  = MmioRead32 (ZUMA_USB_DWC3_BASE + 0x18U) & ~0x1FU;
-          UINT32  RtBase = ZUMA_USB_DWC3_BASE + RtOff;
-          UINT64  Dcbaap = ((UINT64)MmioRead32 (OpBase + 0x34U) << 32) | MmioRead32 (OpBase + 0x30U);
-          UINT64  Crcr   = ((UINT64)MmioRead32 (OpBase + 0x1CU) << 32) | MmioRead32 (OpBase + 0x18U);
-          UINT64  Erstba = ((UINT64)MmioRead32 (RtBase + 0x34U) << 32) | MmioRead32 (RtBase + 0x30U);
-          UINT64  Erdp   = ((UINT64)MmioRead32 (RtBase + 0x3CU) << 32) | MmioRead32 (RtBase + 0x38U);
-          UINT32  Iman   = MmioRead32 (RtBase + 0x20U);
-          UINT32  Erstsz = MmioRead32 (RtBase + 0x28U);
-          Print (L"       DCBAAP=0x%lx CRCR=0x%lx IMAN=0x%x ERSTSZ=%d\n", Dcbaap, Crcr, Iman, Erstsz);
-          Print (L"       ERSTBA=0x%lx ERDP=0x%lx\n", Erstba, Erdp);
-          if (Erstba != 0) {
-            volatile UINT64  *Erst = (volatile UINT64 *)(UINTN)Erstba;
-            UINT64           Seg0  = Erst[0];
-            Print (L"       ERST[0]: base=0x%lx sz=%d\n", Seg0, (UINT32)Erst[1]);
-            if (Seg0 != 0) {
-              volatile UINT32  *Ev = (volatile UINT32 *)(UINTN)Seg0;
-              Print (L"       EV0=[%08x %08x %08x %08x] EV1=[%08x %08x %08x %08x]\n",
-                     Ev[0], Ev[1], Ev[2], Ev[3], Ev[4], Ev[5], Ev[6], Ev[7]);
-            }
-          }
-        }
+        Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d\n", UsbIo, Blk, Fs);
+        DumpXhciState (L"POST", OpBase);
         if (Blk > 0) {
           PrintPartitionTable ();
         }
+      } else if (((P1 & 2) != 0) && !DumpedPed) {
+        DumpedPed = TRUE;
+        DumpXhciState (L"PED=1", OpBase);
       }
 
       LastP1    = P1;
