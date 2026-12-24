@@ -98,7 +98,7 @@ ZumaXhciDxeEntry (
   Status = RegisterNonDiscoverableMmioDevice (
              0,
              NonDiscoverableDeviceTypeXhci,
-             NonDiscoverableDeviceDmaTypeNonCoherent,
+             NonDiscoverableDeviceDmaTypeCoherent,
              ZumaXhciInitFunc,
              NULL,
              1,

@@ -100,6 +100,25 @@ jobs:
               print("Patched Xhci.c trace successfully")
           else:
               print("Xhci.c already patched")
+
+          s = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c")
+          ssrc = s.read_text()
+          smark = "/* ZUMA_IS_TRACE_2R */"
+          if smark not in ssrc:
+              srepls = [
+                  ("Xhc->MemPool = UsbHcInitMemPool (Xhc->PciIo);", f'{smark}\n  Print (L"    [IS 1] InitMemPool\\n");\n  Xhc->MemPool = UsbHcInitMemPool (Xhc->PciIo);\n  Print (L"    [IS 2] Write CONFIG MaxSlots=%d\\n", Xhc->HcSParams1.Data.MaxSlots);'),
+                  ("Entries = (Xhc->MaxSlotsEn + 1) * sizeof (UINT64);", 'Print (L"    [IS 3] Alloc DCBAA\\n");\n  Entries = (Xhc->MaxSlotsEn + 1) * sizeof (UINT64);'),
+                  ("Xhc->DCBAA = (UINT64 *)(UINTN)Dcbaa;", 'Print (L"    [IS 4] Write DCBAAP\\n");\n  Xhc->DCBAA = (UINT64 *)(UINTN)Dcbaa;'),
+                  ("CreateTransferRing (Xhc, CMD_RING_TRB_NUMBER, &Xhc->CmdRing);", 'Print (L"    [IS 5] CmdRing\\n");\n  CreateTransferRing (Xhc, CMD_RING_TRB_NUMBER, &Xhc->CmdRing);'),
+                  ("CreateEventRing (Xhc, &Xhc->EventRing);", 'Print (L"    [IS 6] EventRing\\n");\n  CreateEventRing (Xhc, &Xhc->EventRing);\n  Print (L"    [IS 7] EventRing done\\n");'),
+              ]
+              for old, new in srepls:
+                  assert old in ssrc, f"Missing in XhciSched.c: {old}"
+                  ssrc = ssrc.replace(old, new, 1)
+              s.write_text(ssrc)
+              print("Patched XhciSched.c trace successfully")
+          else:
+              print("XhciSched.c already patched")
           PY
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
 
