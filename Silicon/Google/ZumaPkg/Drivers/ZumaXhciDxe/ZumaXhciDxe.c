@@ -212,23 +212,19 @@ ZumaTcpcProbeAndSetDfp (
       }
     }
 
-    // 5. Probe samsung,eusb-repeater @ 0x3E (reg 0x50..0x53; 0x40 = Disabled mode!)
+    // 5. eusb-repeater @ 0x3E: reg 0xB2 bit 6 (0x40) is Disabled mode!
+    // (Disassembled from eusb_repeater.ko eusb_repeater_ctrl @ 0x400)
     {
-      INT32  R50 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U);
-      INT32  R51 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x51U);
-      INT32  R52 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x52U);
-      INT32  R53 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x53U);
-      ZumaLogMark (0x8B, (UINT32)R50);
-      ZumaLogMark (0x8C, (UINT32)R51);
-      ZumaLogMark (0x8D, (UINT32)R52);
-      ZumaLogMark (0x8E, (UINT32)R53);
-      if (R50 == 0x40) {
-        I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x50U, 0x00U);
+      INT32  Rb2 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U);
+      ZumaLogMark (0x8B, (UINT32)Rb2);
+      if (Rb2 >= 0) {
+        I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0xB2U, (UINT8)((Rb2 & ~0x40U) & 0xFFU));
         for (Delay = 0; Delay < 500000; Delay++) {
           __asm__ volatile ("yield");
         }
-        ZumaLogMark (0x8F, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
+        ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
       }
+      ZumaLogMark (0x8D, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
     }
   }
 }
