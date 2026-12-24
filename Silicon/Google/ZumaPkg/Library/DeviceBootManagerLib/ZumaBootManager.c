@@ -573,10 +573,18 @@ HookGetVariable (
   OUT    VOID      *Data OPTIONAL
   )
 {
+  EFI_STATUS  St;
+
   if (mInBootAa64) {
-    BmBar (8, 0xFFFF8000U); // ORANGE: GetVariable called!
+    BmBar (8, 0xFFFF8000U); // ORANGE: GetVariable entered
+    Print (L"[GV] %s ... ", (VariableName != NULL) ? VariableName : L"(null)");
   }
-  return mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
+  St = mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
+  if (mInBootAa64) {
+    BmBar (11, 0xFF8000FFU); // PURPLE: GetVariable returned
+    Print (L"%r\n", St);
+  }
+  return St;
 }
 
 STATIC
