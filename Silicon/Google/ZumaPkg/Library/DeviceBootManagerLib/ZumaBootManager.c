@@ -22,6 +22,7 @@
 #include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiLib.h>
 
 #include <Protocol/BlockIo.h>
@@ -538,6 +539,71 @@ BmBar (
   __asm__ volatile ("dsb sy" ::: "memory");
 }
 
+STATIC EFI_EXIT_BOOT_SERVICES  mOrigExitBootServices = NULL;
+STATIC EFI_GET_VARIABLE        mOrigGetVariable      = NULL;
+STATIC EFI_TEXT_CLEAR_SCREEN   mOrigClearScreen      = NULL;
+STATIC EFI_TEXT_STRING         mOrigOutputString     = NULL;
+STATIC BOOLEAN                 mInBootAa64           = FALSE;
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookExitBootServices (
+  IN EFI_HANDLE  ImageHandle,
+  IN UINTN       MapKey
+  )
+{
+  if (mInBootAa64) {
+    BmBar (7, 0xFFFFFF00U); // YELLOW: ExitBootServices called!
+  }
+  return mOrigExitBootServices (ImageHandle, MapKey);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookGetVariable (
+  IN     CHAR16    *VariableName,
+  IN     EFI_GUID  *VendorGuid,
+  OUT    UINT32    *Attributes OPTIONAL,
+  IN OUT UINTN     *DataSize,
+  OUT    VOID      *Data OPTIONAL
+  )
+{
+  if (mInBootAa64) {
+    BmBar (8, 0xFFFF8000U); // ORANGE: GetVariable called!
+  }
+  return mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookClearScreen (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This
+  )
+{
+  if (mInBootAa64) {
+    BmBar (6, 0xFFFF00FFU); // MAGENTA: ClearScreen called!
+    return EFI_SUCCESS;
+  }
+  return mOrigClearScreen (This);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookOutputString (
+  IN EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *This,
+  IN CHAR16                           *String
+  )
+{
+  if (mInBootAa64) {
+    BmBar (9, 0xFF00FF80U); // MINT: OutputString called!
+  }
+  return mOrigOutputString (This, String);
+}
+
 STATIC
 VOID
 TryBootWindowsFromFs (
@@ -597,8 +663,26 @@ TryBootWindowsFromFs (
       ExitDataSize = 0;
       ExitData     = NULL;
       BmBar (5, 0xFFFFFFFFU); // WHITE: entering StartImage
+      if (mOrigExitBootServices == NULL) {
+        mOrigExitBootServices = gBS->ExitBootServices;
+        gBS->ExitBootServices = HookExitBootServices;
+      }
+      if (mOrigGetVariable == NULL) {
+        mOrigGetVariable = gRT->GetVariable;
+        gRT->GetVariable = HookGetVariable;
+      }
+      if ((gST->ConOut != NULL) && (mOrigClearScreen == NULL)) {
+        mOrigClearScreen        = gST->ConOut->ClearScreen;
+        gST->ConOut->ClearScreen = HookClearScreen;
+      }
+      if ((gST->ConOut != NULL) && (mOrigOutputString == NULL)) {
+        mOrigOutputString        = gST->ConOut->OutputString;
+        gST->ConOut->OutputString = HookOutputString;
+      }
+      mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
-      BmBar (6, 0xFFFF00FFU); // MAGENTA: StartImage returned
+      mInBootAa64  = FALSE;
+      BmBar (10, 0xFFFF0000U); // RED: StartImage returned
       Print (L"    [WIN11] StartImage returned: %r\n", Status);
       if (ExitData != NULL) {
         FreePool (ExitData);

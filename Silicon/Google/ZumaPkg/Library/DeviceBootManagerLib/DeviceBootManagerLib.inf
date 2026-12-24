@@ -24,6 +24,7 @@
   MemoryAllocationLib
   PrintLib
   UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
   UefiLib
 
 [Protocols]
