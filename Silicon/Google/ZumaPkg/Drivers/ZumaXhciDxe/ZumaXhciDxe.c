@@ -302,18 +302,31 @@ ZumaXhciDxeEntry (
     ZumaLogMark (0x91, MmioRead32 (Phy + 0x04));
     ZumaLogMark (0x92, MmioRead32 (Phy + 0x10));
 
-    // Stage 2ae: Dump & kick eUSB2 analog PHY @ 0x11110000 (phy_exynos_eusb_initiate)
+    // Stage 2af: Full phy_exynos_eusb_initiate (0x41a0..0x4350) @ 0x11110000
     {
-      UINTN  Eusb = Phy + 0x10000U;
+      UINTN   Eusb = Phy + 0x10000U;
+      UINT32  Ev;
       ZumaLogMark (0x97, MmioRead32 (Eusb + 0x00));
       ZumaLogMark (0x98, MmioRead32 (Eusb + 0x04));
       ZumaLogMark (0x99, MmioRead32 (Eusb + 0x08));
-      ZumaLogMark (0x9A, MmioRead32 (Eusb + 0x0C));
-      ZumaLogMark (0x9B, MmioRead32 (Eusb + 0x14));
-      ZumaLogMark (0x9C, MmioRead32 (Eusb + 0x20));
 
-      // Exact reset release sequence from phy_exynos_eusb_initiate (0x42b8..0x4350)
+      // 1. Hold reset/power
+      MmioWrite32 (Eusb + 0x00, MmioRead32 (Eusb + 0x00) | 0x33U);
+      // 2. refclk 19.2 MHz (0x4224..0x4230)
+      Ev = MmioRead32 (Eusb + 0x04) | 0x400U;
+      MmioWrite32 (Eusb + 0x04, (Ev & ~0x70U) | 0x20U);
+      // 3. PLL mult 0x120 @ bits [19:8] (0x4234..0x424c)
+      Ev = MmioRead32 (Eusb + 0x08);
+      MmioWrite32 (Eusb + 0x08, (Ev & ~0x000FFF00U) | (0x120U << 8));
+      // 4. eusb + 0x0C bits [11:8] = 0x1 (0x4250..0x4268)
+      Ev = MmioRead32 (Eusb + 0x0C);
+      MmioWrite32 (Eusb + 0x0C, (Ev & ~0x00000F00U) | 0x100U);
+      // 5. Clear [6:0] of +0x08, [2:1] of +0x14, bit 6 of +0x20 (0x4280..0x42cc)
+      MmioWrite32 (Eusb + 0x08, MmioRead32 (Eusb + 0x08) & ~0x7FU);
+      MmioWrite32 (Eusb + 0x14, MmioRead32 (Eusb + 0x14) & ~0x06U);
       MmioWrite32 (Eusb + 0x20, MmioRead32 (Eusb + 0x20) & ~0x40U);
+
+      // 6. Reset release sequence (0x42d0..0x4350)
       MmioWrite32 (Eusb + 0x04, MmioRead32 (Eusb + 0x04) & ~1U);
       for (D = 0; D < 50000; D++) {
         __asm__ volatile ("yield");
@@ -323,13 +336,14 @@ ZumaXhciDxeEntry (
         __asm__ volatile ("yield");
       }
       MmioWrite32 (Eusb + 0x04, MmioRead32 (Eusb + 0x04) | 1U);
-      for (D = 0; D < 200000; D++) {
+      for (D = 0; D < 300000; D++) {
         __asm__ volatile ("yield");
       }
       MmioWrite32 (Eusb + 0x00, MmioRead32 (Eusb + 0x00) & ~0x30U);
 
       ZumaLogMark (0x9D, MmioRead32 (Eusb + 0x00));
       ZumaLogMark (0x9E, MmioRead32 (Eusb + 0x04));
+      ZumaLogMark (0x9F, MmioRead32 (Eusb + 0x08));
     }
   }
 
