@@ -332,7 +332,6 @@ ZumaXhciDxeEntry (
     // Stage 2af: Full phy_exynos_eusb_initiate (0x41a0..0x4350) @ 0x11110000
     {
       UINTN   Eusb = Phy + 0x10000U;
-      UINT32  Ev;
       ZumaLogMark (0x97, MmioRead32 (Eusb + 0x00));
       ZumaLogMark (0x98, MmioRead32 (Eusb + 0x04));
       ZumaLogMark (0x99, MmioRead32 (Eusb + 0x08));
