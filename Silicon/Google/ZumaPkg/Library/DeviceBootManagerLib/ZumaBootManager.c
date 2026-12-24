@@ -253,6 +253,7 @@ PrintStatus (
 
   Print (L"    Calling EfiBootManagerConnectAll()...\n");
   EfiBootManagerConnectAll ();
+  Print (L"    [S3F] ConnectAll returned!\n");
 
   Print (L"    AFTER ConnectAll: blk=%d fs=%d NonDisc=%d PciIo=%d Usb2Hc=%d UsbIo=%d\n",
          CountHandles (&gEfiBlockIoProtocolGuid),
@@ -556,6 +557,7 @@ TryBootWindowsFromFs (
       Root->Close (Root);
 
       Print (L"    [WIN11] Found \\EFI\\BOOT\\BOOTAA64.EFI on FS[%d]! Loading...\n", i);
+      gBS->Stall (2000000);
       FilePath    = FileDevicePath (Handles[i], L"\\EFI\\BOOT\\BOOTAA64.EFI");
       ImageHandle = NULL;
       Status      = gBS->LoadImage (FALSE, gImageHandle, FilePath, NULL, 0, &ImageHandle);
@@ -609,6 +611,10 @@ DeviceBootManagerUnableToBoot (
   EFI_EVENT  TimerEv;
   BOOLEAN    DumpedPed;
 
+  if (gST->ConOut != NULL) {
+    gST->ConOut->SetAttribute (gST->ConOut, EFI_WHITE | EFI_BACKGROUND_BLACK);
+    gST->ConOut->ClearScreen (gST->ConOut);
+  }
   PrintStatus (L"no boot option");
   Print (L"    Watching USB ports live (connect device / flip tablet UMS)...\n");
 
