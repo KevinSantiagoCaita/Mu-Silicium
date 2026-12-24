@@ -248,19 +248,19 @@ ZumaTcpcProbeAndSetDfp (
         }
         ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
       }
-      // Stage 2aq: revert mistaken 0x50 (uart_port1) write; dump real eusb_repeater regs
-      ZumaLogMark (0x8D, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
-      ZumaLogMark (0xB5, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x60U));
-      ZumaLogMark (0xB6, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x70U));
-      ZumaLogMark (0xB7, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x71U));
-      ZumaLogMark (0xB8, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x72U));
-      ZumaLogMark (0xB9, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x73U));
-      ZumaLogMark (0xBA, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x77U));
-      ZumaLogMark (0xBB, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x78U));
-      ZumaLogMark (0xBC, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x79U));
-      ZumaLogMark (0xBD, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB0U));
-      ZumaLogMark (0xBE, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB6U));
-      ZumaLogMark (0xBF, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB7U));
+      // Stage 2ar: TUSB2E11 CONFIG_PORT1 (0x60) bits [4:3] HOST_DEVICE_P1:
+      // 0x10 (2h) = Device repeater, 0x08 (1h) = Host repeater!
+      {
+        INT32  Cfg = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x60U);
+        ZumaLogMark (0xB5, (UINT32)Cfg);
+        if (Cfg >= 0) {
+          I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x60U, (UINT8)((((UINT32)Cfg) & ~0x18U) | 0x08U));
+          for (Delay = 0; Delay < 200000; Delay++) {
+            __asm__ volatile ("yield");
+          }
+          ZumaLogMark (0xB6, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x60U));
+        }
+      }
     }
   }
 }
