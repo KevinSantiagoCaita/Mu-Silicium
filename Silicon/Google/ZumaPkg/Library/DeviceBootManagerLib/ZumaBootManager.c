@@ -18,6 +18,7 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/DeviceBootManagerLib.h>
+#include <Library/DevicePathLib.h>
 #include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -241,9 +242,9 @@ PrintStatus (
            CountHandles (&gEfiUsbIoProtocolGuid),
            Count);
     for (i = 0; i < Count && i < 128; i++) {
-      if (Log[2 + i * 2] >= 0xB0 && Log[2 + i * 2] <= 0xBF) {
-        Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
-      } else if (Log[2 + i * 2] >= 0x80 && Log[2 + i * 2] <= 0x8F) {
+      if ((Log[2 + i * 2] >= 0xB0 && Log[2 + i * 2] <= 0xBF) ||
+          (Log[2 + i * 2] >= 0xC0 && Log[2 + i * 2] <= 0xC7) ||
+          (Log[2 + i * 2] >= 0x80 && Log[2 + i * 2] <= 0x8F)) {
         Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
       }
     }
@@ -514,6 +515,72 @@ DumpXhciState (
   }
 }
 
+STATIC
+VOID
+TryBootWindowsFromFs (
+  VOID
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_HANDLE                       *Handles;
+  UINTN                            Count;
+  UINTN                            i;
+  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *Fs;
+  EFI_FILE_PROTOCOL                *Root;
+  EFI_FILE_PROTOCOL                *File;
+  EFI_DEVICE_PATH_PROTOCOL         *FilePath;
+  EFI_HANDLE                       ImageHandle;
+  UINTN                            ExitDataSize;
+  CHAR16                           *ExitData;
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiSimpleFileSystemProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  for (i = 0; i < Count; i++) {
+    Fs   = NULL;
+    Root = NULL;
+    File = NULL;
+    if (EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs)) || (Fs == NULL)) {
+      continue;
+    }
+    if (EFI_ERROR (Fs->OpenVolume (Fs, &Root)) || (Root == NULL)) {
+      continue;
+    }
+    Status = Root->Open (Root, &File, L"\\EFI\\BOOT\\BOOTAA64.EFI", EFI_FILE_MODE_READ, 0);
+    if (!EFI_ERROR (Status) && (File != NULL)) {
+      File->Close (File);
+      Root->Close (Root);
+
+      Print (L"    [WIN11] Found \\EFI\\BOOT\\BOOTAA64.EFI on FS[%d]! Loading...\n", i);
+      FilePath    = FileDevicePath (Handles[i], L"\\EFI\\BOOT\\BOOTAA64.EFI");
+      ImageHandle = NULL;
+      Status      = gBS->LoadImage (FALSE, gImageHandle, FilePath, NULL, 0, &ImageHandle);
+      if (FilePath != NULL) {
+        FreePool (FilePath);
+      }
+      if (EFI_ERROR (Status)) {
+        Print (L"    [WIN11] LoadImage failed: %r\n", Status);
+        continue;
+      }
+
+      Print (L"    [WIN11] LoadImage OK! Starting BOOTAA64.EFI...\n");
+      ExitDataSize = 0;
+      ExitData     = NULL;
+      Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
+      Print (L"    [WIN11] StartImage returned: %r\n", Status);
+      if (ExitData != NULL) {
+        FreePool (ExitData);
+      }
+    } else {
+      Root->Close (Root);
+    }
+  }
+
+  FreePool (Handles);
+}
+
 VOID
 EFIAPI
 DeviceBootManagerUnableToBoot (
@@ -550,6 +617,9 @@ DeviceBootManagerUnableToBoot (
   OpBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
   RtBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x18U) & ~0x1FU);
   DumpXhciState (L"BOOT", OpBase);
+  if (CountHandles (&gEfiSimpleFileSystemProtocolGuid) > 0) {
+    TryBootWindowsFromFs ();
+  }
   LastP1    = MmioRead32 (OpBase + 0x400);
   LastP2    = MmioRead32 (OpBase + 0x410);
   LastErdp  = ((UINT64)MmioRead32 (RtBase + 0x3CU) << 32) | MmioRead32 (RtBase + 0x38U);
@@ -608,6 +678,9 @@ DeviceBootManagerUnableToBoot (
       }
       if ((Blk > LastBlk) && (Blk > 0)) {
         PrintPartitionTable ();
+      }
+      if ((Fs > LastFs) && (Fs > 0)) {
+        TryBootWindowsFromFs ();
       }
 
       LastP1    = P1;
