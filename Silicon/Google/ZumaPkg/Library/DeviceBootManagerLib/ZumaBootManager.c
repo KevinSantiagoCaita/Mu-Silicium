@@ -520,6 +520,26 @@ DumpXhciState (
 
 STATIC
 VOID
+BmBar (
+  IN UINT32  Slot,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+  UINT32           Y0  = Slot * 40U;
+  UINT32           Y;
+  UINT32           X;
+
+  for (Y = Y0; Y < Y0 + 36U && Y < 2400U; Y++) {
+    for (X = 0; X < 1080U; X++) {
+      Fb[Y * 1080U + X] = Color;
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+STATIC
+VOID
 TryBootWindowsFromFs (
   VOID
   )
@@ -556,6 +576,7 @@ TryBootWindowsFromFs (
       File->Close (File);
       Root->Close (Root);
 
+      BmBar (3, 0xFF00FF00U); // GREEN: found BOOTAA64.EFI
       Print (L"    [WIN11] Found \\EFI\\BOOT\\BOOTAA64.EFI on FS[%d]! Loading...\n", i);
       gBS->Stall (2000000);
       FilePath    = FileDevicePath (Handles[i], L"\\EFI\\BOOT\\BOOTAA64.EFI");
@@ -565,15 +586,19 @@ TryBootWindowsFromFs (
         FreePool (FilePath);
       }
       if (EFI_ERROR (Status)) {
+        BmBar (4, 0xFFFF0000U); // RED: LoadImage failed
         Print (L"    [WIN11] LoadImage failed: %r\n", Status);
         continue;
       }
 
+      BmBar (4, 0xFF00FFFFU); // CYAN: LoadImage OK
       Print (L"    [WIN11] LoadImage OK! Starting BOOTAA64.EFI in 3s...\n");
       gBS->Stall (3000000);
       ExitDataSize = 0;
       ExitData     = NULL;
+      BmBar (5, 0xFFFFFFFFU); // WHITE: entering StartImage
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
+      BmBar (6, 0xFFFF00FFU); // MAGENTA: StartImage returned
       Print (L"    [WIN11] StartImage returned: %r\n", Status);
       if (ExitData != NULL) {
         FreePool (ExitData);
@@ -611,11 +636,13 @@ DeviceBootManagerUnableToBoot (
   EFI_EVENT  TimerEv;
   BOOLEAN    DumpedPed;
 
+  BmBar (0, 0xFF0080FFU); // BLUE: entered UnableToBoot
   if (gST->ConOut != NULL) {
     gST->ConOut->SetAttribute (gST->ConOut, EFI_WHITE | EFI_BACKGROUND_BLACK);
     gST->ConOut->ClearScreen (gST->ConOut);
   }
   PrintStatus (L"no boot option");
+  BmBar (1, 0xFFFFFF00U); // YELLOW: PrintStatus/ConnectAll returned
   Print (L"    Watching USB ports live (connect device / flip tablet UMS)...\n");
 
   TimerEv = NULL;
@@ -698,6 +725,7 @@ DeviceBootManagerUnableToBoot (
         PrintPartitionTable ();
       }
       if ((Fs > LastFs) && (Fs > 0)) {
+        BmBar (2, 0xFFFF8000U); // ORANGE: Fs > 0 detected
         TryBootWindowsFromFs ();
       }
 
