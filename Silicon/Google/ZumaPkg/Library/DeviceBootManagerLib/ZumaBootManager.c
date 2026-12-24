@@ -390,6 +390,28 @@ DeviceBootManagerUnableToBoot (
         Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
         Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d USBSTS=0x%08x\n",
                UsbIo, Blk, Fs, MmioRead32 (OpBase + 0x04));
+        {
+          UINT32  RtOff  = MmioRead32 (ZUMA_USB_DWC3_BASE + 0x18U) & ~0x1FU;
+          UINT32  RtBase = ZUMA_USB_DWC3_BASE + RtOff;
+          UINT64  Dcbaap = ((UINT64)MmioRead32 (OpBase + 0x34U) << 32) | MmioRead32 (OpBase + 0x30U);
+          UINT64  Crcr   = ((UINT64)MmioRead32 (OpBase + 0x1CU) << 32) | MmioRead32 (OpBase + 0x18U);
+          UINT64  Erstba = ((UINT64)MmioRead32 (RtBase + 0x34U) << 32) | MmioRead32 (RtBase + 0x30U);
+          UINT64  Erdp   = ((UINT64)MmioRead32 (RtBase + 0x3CU) << 32) | MmioRead32 (RtBase + 0x38U);
+          UINT32  Iman   = MmioRead32 (RtBase + 0x20U);
+          UINT32  Erstsz = MmioRead32 (RtBase + 0x28U);
+          Print (L"       DCBAAP=0x%lx CRCR=0x%lx IMAN=0x%x ERSTSZ=%d\n", Dcbaap, Crcr, Iman, Erstsz);
+          Print (L"       ERSTBA=0x%lx ERDP=0x%lx\n", Erstba, Erdp);
+          if (Erstba != 0) {
+            volatile UINT64  *Erst = (volatile UINT64 *)(UINTN)Erstba;
+            UINT64           Seg0  = Erst[0];
+            Print (L"       ERST[0]: base=0x%lx sz=%d\n", Seg0, (UINT32)Erst[1]);
+            if (Seg0 != 0) {
+              volatile UINT32  *Ev = (volatile UINT32 *)(UINTN)Seg0;
+              Print (L"       EV0=[%08x %08x %08x %08x] EV1=[%08x %08x %08x %08x]\n",
+                     Ev[0], Ev[1], Ev[2], Ev[3], Ev[4], Ev[5], Ev[6], Ev[7]);
+            }
+          }
+        }
         if (Blk > 0) {
           PrintPartitionTable ();
         }
