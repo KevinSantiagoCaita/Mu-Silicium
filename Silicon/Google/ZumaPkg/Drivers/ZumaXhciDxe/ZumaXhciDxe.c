@@ -50,6 +50,9 @@
 #define HSI2C_FUNC_MODE_I2C    (1U << 0)
 
 #define MAX77759_ADDR          0x25U
+#define MAX77759_CHRG_ADDR     0x69U
+#define CHG_CNFG_00            0xB9U
+#define CHG_CNFG_18            0xCBU
 #define TCPC_VENDOR_ID         0x00U
 #define TCPC_ROLE_CONTROL      0x1AU
 #define TCPC_CC_STATUS         0x1DU
@@ -84,14 +87,15 @@ TcpcWaitDone (
 
 STATIC
 BOOLEAN
-TcpcWriteReg (
+I2cWriteReg (
   IN UINTN  Base,
+  IN UINT8  Addr,
   IN UINT8  Reg,
   IN UINT8  Val
   )
 {
   MmioWrite32 (Base + HSI2C_INT_STATUS, 0xFFFFFFFFU);
-  MmioWrite32 (Base + HSI2C_ADDRESS, ((UINT32)MAX77759_ADDR << 10));
+  MmioWrite32 (Base + HSI2C_ADDRESS, ((UINT32)Addr << 10));
   MmioWrite32 (Base + HSI2C_CONF, MmioRead32 (Base + HSI2C_CONF) | HSI2C_AUTO_MODE);
   MmioWrite32 (Base + HSI2C_CTRL, HSI2C_TXCHON | HSI2C_MASTER | HSI2C_FUNC_MODE_I2C);
   MmioWrite32 (Base + HSI2C_AUTO_CONF, HSI2C_STOP_AFTER_TRANS | 2U);
@@ -103,15 +107,16 @@ TcpcWriteReg (
 
 STATIC
 INT32
-TcpcReadReg (
+I2cReadReg (
   IN UINTN  Base,
+  IN UINT8  Addr,
   IN UINT8  Reg
   )
 {
   UINT32  T;
 
   MmioWrite32 (Base + HSI2C_INT_STATUS, 0xFFFFFFFFU);
-  MmioWrite32 (Base + HSI2C_ADDRESS, ((UINT32)MAX77759_ADDR << 10));
+  MmioWrite32 (Base + HSI2C_ADDRESS, ((UINT32)Addr << 10));
   MmioWrite32 (Base + HSI2C_CONF, MmioRead32 (Base + HSI2C_CONF) | HSI2C_AUTO_MODE);
 
   // Write register offset (no STOP -> repeated start)
@@ -139,6 +144,9 @@ TcpcReadReg (
   }
   return -3;
 }
+
+#define TcpcWriteReg(Base, Reg, Val) I2cWriteReg ((Base), MAX77759_ADDR, (Reg), (Val))
+#define TcpcReadReg(Base, Reg)       I2cReadReg  ((Base), MAX77759_ADDR, (Reg))
 
 STATIC
 VOID
@@ -185,6 +193,23 @@ ZumaTcpcProbeAndSetDfp (
 
     ZumaLogMark (0x85, (UINT32)TcpcReadReg (Base, TCPC_POWER_STATUS));
     ZumaLogMark (0x86, (UINT32)TcpcReadReg (Base, TCPC_CC_STATUS));
+
+    // 4. Enable MAX77759 Charger (0x69) OTG 5V boost (from gs101_standby_to_otg)
+    {
+      INT32  B9 = I2cReadReg (Base, MAX77759_CHRG_ADDR, CHG_CNFG_00);
+      INT32  Cb = I2cReadReg (Base, MAX77759_CHRG_ADDR, CHG_CNFG_18);
+      ZumaLogMark (0x87, (UINT32)B9);
+      ZumaLogMark (0x88, (UINT32)Cb);
+      if ((B9 >= 0) && (Cb >= 0)) {
+        I2cWriteReg (Base, MAX77759_CHRG_ADDR, CHG_CNFG_18, (UINT8)((Cb & 0xFF) | 0x08U));
+        I2cWriteReg (Base, MAX77759_CHRG_ADDR, CHG_CNFG_00, (UINT8)(((B9 & 0xF0) | 0x0AU) & 0xFFU));
+        for (Delay = 0; Delay < 2000000; Delay++) {
+          __asm__ volatile ("yield");
+        }
+        ZumaLogMark (0x89, (UINT32)I2cReadReg (Base, MAX77759_CHRG_ADDR, CHG_CNFG_00));
+        ZumaLogMark (0x8A, (UINT32)TcpcReadReg (Base, TCPC_POWER_STATUS));
+      }
+    }
   }
 }
 
