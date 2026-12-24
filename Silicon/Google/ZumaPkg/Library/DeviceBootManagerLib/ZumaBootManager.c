@@ -31,6 +31,26 @@
 
 #include <Zuma.h>
 
+STATIC
+VOID
+BmBar (
+  IN UINT32  Slot,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+  UINT32           Y0  = Slot * 40U;
+  UINT32           Y;
+  UINT32           X;
+
+  for (Y = Y0; Y < Y0 + 36U && Y < 2400U; Y++) {
+    for (X = 0; X < 1080U; X++) {
+      Fb[Y * 1080U + X] = Color;
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
 /**
   Count the handles that publish a protocol.
 
@@ -297,6 +317,7 @@ DeviceBootManagerBeforeConsole (
   OUT BDS_CONSOLE_CONNECT_ENTRY **PlatformConsoles
   )
 {
+  BmBar (0, 0xFF8000FFU); // PURPLE: BeforeConsole
   return NULL;
 }
 
@@ -306,7 +327,9 @@ DeviceBootManagerAfterConsole (
   VOID
   )
 {
+  BmBar (1, 0xFF0080FFU); // BLUE: AfterConsole
   PrintStatus (L"after console");
+  BmBar (2, 0xFF00FFFFU); // CYAN: AfterConsole done
   return NULL;
 }
 
@@ -517,26 +540,6 @@ DumpXhciState (
     St = Usb2Hc->GetRootHubPortStatus (Usb2Hc, 0, &Ps);
     Print (L"       GetPort0: %r PS=0x%04x PCS=0x%04x\n", St, Ps.PortStatus, Ps.PortChangeStatus);
   }
-}
-
-STATIC
-VOID
-BmBar (
-  IN UINT32  Slot,
-  IN UINT32  Color
-  )
-{
-  volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
-  UINT32           Y0  = Slot * 40U;
-  UINT32           Y;
-  UINT32           X;
-
-  for (Y = Y0; Y < Y0 + 36U && Y < 2400U; Y++) {
-    for (X = 0; X < 1080U; X++) {
-      Fb[Y * 1080U + X] = Color;
-    }
-  }
-  __asm__ volatile ("dsb sy" ::: "memory");
 }
 
 STATIC EFI_EXIT_BOOT_SERVICES  mOrigExitBootServices = NULL;
