@@ -163,6 +163,7 @@ PrintStatus (
   Columns = 0;
   Rows    = 0;
   if ((gST->ConOut != NULL) && (gST->ConOut->Mode != NULL)) {
+    gST->ConOut->ClearScreen (gST->ConOut);
     gST->ConOut->QueryMode (gST->ConOut, gST->ConOut->Mode->Mode, &Columns, &Rows);
   }
 

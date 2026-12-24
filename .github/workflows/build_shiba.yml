@@ -61,7 +61,7 @@ jobs:
           restore-keys: |
             build-shiba-
 
-      - name: Patch XhciDxe to skip USBCMD.HCRST (Stage 2o)
+      - name: Patch XhciDxe to skip USBCMD.HCRST + trace progress (Stage 2p)
         run: |
           python3 - <<'PY'
           import pathlib, re
@@ -77,8 +77,25 @@ jobs:
               print("Patched XhcResetHC successfully")
           else:
               print("XhcResetHC already patched")
-          for line in src[src.find("XhcResetHC"):src.find("XhcResetHC")+300].splitlines():
-              print(line)
+
+          c = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c")
+          csrc = c.read_text()
+          cmark = "/* ZUMA_XHC_TRACE */"
+          if cmark not in csrc:
+              repls = [
+                  ("XhcSetBiosOwnership (Xhc);", f'{cmark}\n  Print (L"    [XHC 1] SetBiosOwnership\\n");\n  XhcSetBiosOwnership (Xhc);'),
+                  ("Status = XhcResetHC (Xhc, XHC_RESET_TIMEOUT);", 'Print (L"    [XHC 2] ResetHC\\n");\n  Status = XhcResetHC (Xhc, XHC_RESET_TIMEOUT);'),
+                  ("XhcInitSched (Xhc);", 'Print (L"    [XHC 3] InitSched\\n");\n  XhcInitSched (Xhc);\n  Print (L"    [XHC 4] InitSched done\\n");'),
+                  ("XhcRunHC (Xhc, XHC_GENERIC_TIMEOUT);", 'Print (L"    [XHC 5] RunHC\\n");\n  XhcRunHC (Xhc, XHC_GENERIC_TIMEOUT);\n  Print (L"    [XHC 6] RunHC done\\n");'),
+                  ("Status = gBS->SetTimer (Xhc->PollTimer, TimerPeriodic, XHC_ASYNC_TIMER_INTERVAL);", 'Print (L"    [XHC 7] SetTimer\\n");\n  Status = gBS->SetTimer (Xhc->PollTimer, TimerPeriodic, XHC_ASYNC_TIMER_INTERVAL);\n  Print (L"    [XHC 8] SetTimer=%r\\n", Status);'),
+              ]
+              for old, new in repls:
+                  assert old in csrc, f"Missing in Xhci.c: {old}"
+                  csrc = csrc.replace(old, new, 1)
+              c.write_text(csrc)
+              print("Patched Xhci.c trace successfully")
+          else:
+              print("Xhci.c already patched")
           PY
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
 
