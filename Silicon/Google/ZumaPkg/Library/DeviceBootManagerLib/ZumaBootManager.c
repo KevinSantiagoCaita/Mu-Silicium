@@ -160,10 +160,15 @@ PrintStatus (
   UINT64  CntFrq;
   UINT32  Val;
 
+  STATIC BOOLEAN  ClearedOnce = FALSE;
+
   Columns = 0;
   Rows    = 0;
   if ((gST->ConOut != NULL) && (gST->ConOut->Mode != NULL)) {
-    gST->ConOut->ClearScreen (gST->ConOut);
+    if (!ClearedOnce) {
+      gST->ConOut->ClearScreen (gST->ConOut);
+      ClearedOnce = TRUE;
+    }
     gST->ConOut->QueryMode (gST->ConOut, gST->ConOut->Mode->Mode, &Columns, &Rows);
   }
 
@@ -235,7 +240,7 @@ PrintStatus (
            CountHandles (&gEfiUsbIoProtocolGuid),
            Count);
     for (i = 0; i < Count && i < 64; i++) {
-      if (Log[2 + i * 2] >= 0x60 && Log[2 + i * 2] <= 0x6F) {
+      if (Log[2 + i * 2] >= 0x60 && Log[2 + i * 2] <= 0x7F) {
         Print (L" [%x=%x]", Log[2 + i * 2], Log[2 + i * 2 + 1]);
       }
     }

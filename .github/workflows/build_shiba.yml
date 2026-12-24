@@ -126,11 +126,11 @@ jobs:
 
           m = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/UsbHcMem.c")
           msrc = m.read_text()
-          mmark = "/* ZUMA_MEM_TRACE_2T */"
+          mmark = "/* ZUMA_MEM_TRACE_2U */"
           if mmark not in msrc:
               mrepls = [
-                  ("if (EFI_ERROR (Status)) {\n    goto FREE_BITARRAY;\n  }", f'{mmark}\n  Print (L"    [MEM] AllocBuf(%d pg)=%r host=%p\\n", Pages, Status, BufHost);\n  if (EFI_ERROR (Status)) {{\n    goto FREE_BITARRAY;\n  }}'),
-                  ("if (EFI_ERROR (Status) || (Bytes != EFI_PAGES_TO_SIZE (Pages))) {\n    goto FREE_BUFFER;\n  }", 'Print (L"    [MEM] Map=%r bytes=%d addr=0x%lx\\n", Status, Bytes, MappedAddr);\n  if (EFI_ERROR (Status) || (Bytes != EFI_PAGES_TO_SIZE (Pages))) {\n    goto FREE_BUFFER;\n  }'),
+                  ("if (EFI_ERROR (Status)) {\n    goto FREE_BITARRAY;\n  }", f'{mmark}\n  {{ volatile UINT32 *L = (volatile UINT32 *)(UINTN)0xFD7FE000U; UINT32 I = (L[0] == 0x53484231U) ? L[1] : 0; if (L[0] != 0x53484231U) {{ L[0] = 0x53484231U; L[1] = 0; }} if (I + 2 < 256) {{ L[2 + I * 2] = 0x70; L[2 + I * 2 + 1] = (UINT32)Status; L[4 + I * 2] = 0x71; L[4 + I * 2 + 1] = (UINT32)(UINTN)BufHost; L[1] = I + 2; }} }}\n  Print (L"    [MEM] AllocBuf(%d pg)=%r host=%p\\n", Pages, Status, BufHost);\n  if (EFI_ERROR (Status)) {{\n    goto FREE_BITARRAY;\n  }}'),
+                  ("if (EFI_ERROR (Status) || (Bytes != EFI_PAGES_TO_SIZE (Pages))) {\n    goto FREE_BUFFER;\n  }", '{ volatile UINT32 *L = (volatile UINT32 *)(UINTN)0xFD7FE000U; UINT32 I = L[1]; if (I + 2 < 256) { L[2 + I * 2] = 0x72; L[2 + I * 2 + 1] = (UINT32)Status; L[4 + I * 2] = 0x73; L[4 + I * 2 + 1] = (UINT32)MappedAddr; L[1] = I + 2; } }\n  Print (L"    [MEM] Map=%r bytes=%d addr=0x%lx\\n", Status, Bytes, MappedAddr);\n  if (EFI_ERROR (Status) || (Bytes != EFI_PAGES_TO_SIZE (Pages))) {\n    goto FREE_BUFFER;\n  }'),
               ]
               if '#include <Library/UefiLib.h>' not in msrc:
                   msrc = msrc.replace('#include "Xhci.h"', '#include "Xhci.h"\n#include <Library/UefiLib.h>', 1)
