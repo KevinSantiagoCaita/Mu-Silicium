@@ -262,8 +262,37 @@ ZumaXhciDxeEntry (
 
   ZumaLogMark (0x60, ZUMA_USB_DWC3_BASE);
 
-  // Probe MAX77759 TCPC over HSI2C (0x10CB0000, addr 0x25) and assert DFP/Rp
+  // Probe MAX77759 TCPC over HSI2C (0x10CB0000, addr 0x25) and assert DFP/Rp + OTG 5V
   ZumaTcpcProbeAndSetDfp ();
+
+  // Stage 2ab: Run exynos_usbcon_init_link (from phy-exynos-usbdrd-eusb-super.ko)
+  // before switching DWC3 PRTCAPDIR -> Host mode.
+  {
+    UINTN   Phy = ZUMA_USB_PHY_BASE;
+    UINT32  V;
+    UINT32  D;
+
+    ZumaLogMark (0x90, MmioRead32 (Phy + 0x04));
+    V = MmioRead32 (Phy + 0x04);
+    MmioWrite32 (Phy + 0x04, (V & ~0x1F00U) | 0x1E00U);
+    for (D = 0; D < 100000; D++) {
+      __asm__ volatile ("yield");
+    }
+    MmioWrite32 (Phy + 0x04, V | 0x1FF0U);
+
+    V = MmioRead32 (Phy + 0x0C);
+    MmioWrite32 (Phy + 0x0C, V | 1U);
+    for (D = 0; D < 10000; D++) {
+      __asm__ volatile ("yield");
+    }
+    MmioWrite32 (Phy + 0x0C, V & ~1U);
+
+    V = MmioRead32 (Phy + 0x10);
+    MmioWrite32 (Phy + 0x10, V | 3U);
+
+    ZumaLogMark (0x91, MmioRead32 (Phy + 0x04));
+    ZumaLogMark (0x92, MmioRead32 (Phy + 0x10));
+  }
 
   // Stop device controller if ABL left it running (fastboot boot)
   Dctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_DCTL);
