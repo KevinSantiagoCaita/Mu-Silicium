@@ -236,31 +236,18 @@ ZumaTcpcProbeAndSetDfp (
       ZumaLogMark (0xB1, (UINT32)TcpcReadReg (Base, 0x93U));
     }
 
-    // 5. eusb-repeater @ 0x3E: reg 0xB2 bit 6 (0x40) is Disabled mode!
-    // (Disassembled from eusb_repeater.ko eusb_repeater_ctrl @ 0x400)
+    // 5. Stage 2as: TUSB2E11 @ 0x3E: HOST_DEVICE_P1 (0x60[4:3]) is RH (hardware-controlled)!
+    // ABL left it latched in Device mode (0x10). Cycle DISABLE_P1 (0xB2 bit 6 = 0x40)
+    // so it resets out of Device mode; we re-enable it AFTER eUSB2 PHY & GCTL=Host init.
     {
       INT32  Rb2 = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U);
       ZumaLogMark (0x8B, (UINT32)Rb2);
-      if (Rb2 >= 0) {
-        I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0xB2U, (UINT8)((Rb2 & ~0x40U) & 0xFFU));
-        for (Delay = 0; Delay < 500000; Delay++) {
-          __asm__ volatile ("yield");
-        }
-        ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
+      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0xB2U, 0x40U); // DISABLE_P1 = 1
+      for (Delay = 0; Delay < 500000; Delay++) {
+        __asm__ volatile ("yield");
       }
-      // Stage 2ar: TUSB2E11 CONFIG_PORT1 (0x60) bits [4:3] HOST_DEVICE_P1:
-      // 0x10 (2h) = Device repeater, 0x08 (1h) = Host repeater!
-      {
-        INT32  Cfg = I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x60U);
-        ZumaLogMark (0xB5, (UINT32)Cfg);
-        if (Cfg >= 0) {
-          I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x60U, (UINT8)((((UINT32)Cfg) & ~0x18U) | 0x08U));
-          for (Delay = 0; Delay < 200000; Delay++) {
-            __asm__ volatile ("yield");
-          }
-          ZumaLogMark (0xB6, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x60U));
-        }
-      }
+      ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
+      ZumaLogMark (0xB5, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x60U));
     }
   }
 }
@@ -431,6 +418,17 @@ ZumaXhciDxeEntry (
   Gctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL);
   Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST;
   MmioWrite32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL, Gctl);
+
+  // Stage 2as: Now re-enable TUSB2E11 (0x3E:0xB2 = 0x00) while DWC3 & eUSB2 are in Host mode,
+  // and verify whether CONFIG_PORT1 (0x60) latched Host mode (0x08)!
+  {
+    UINT32  D;
+    I2cWriteReg (ZUMA_HSI2C_TCPC_BASE, EUSB_REPEATER_ADDR, 0xB2U, 0x00U);
+    for (D = 0; D < 1000000; D++) {
+      __asm__ volatile ("yield");
+    }
+    ZumaLogMark (0xB6, (UINT32)I2cReadReg (ZUMA_HSI2C_TCPC_BASE, EUSB_REPEATER_ADDR, 0x60U));
+  }
 
   ZumaLogMark (0x61, MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GSTS));
 
