@@ -432,6 +432,21 @@ DumpXhciState (
          BmI2cRead (0x3EU, 0x60U), BmI2cRead (0x3EU, 0xB2U),
          BmI2cRead (0x3EU, 0xA3U), BmI2cRead (0x3EU, 0xA4U),
          BmI2cRead (0x3EU, 0xB7U), BmI2cRead (0x25U, 0x93U));
+  Print (L"       T70 : 50=0x%x 70=%02x 71=%02x 72=%02x 73=%02x 77=%02x 78=%02x 79=%02x B6=%02x\n",
+         BmI2cRead (0x3EU, 0x50U),
+         BmI2cRead (0x3EU, 0x70U) & 0xFF, BmI2cRead (0x3EU, 0x71U) & 0xFF,
+         BmI2cRead (0x3EU, 0x72U) & 0xFF, BmI2cRead (0x3EU, 0x73U) & 0xFF,
+         BmI2cRead (0x3EU, 0x77U) & 0xFF, BmI2cRead (0x3EU, 0x78U) & 0xFF,
+         BmI2cRead (0x3EU, 0x79U) & 0xFF, BmI2cRead (0x3EU, 0xB6U) & 0xFF);
+  Print (L"       P50 : %08x %08x %08x %08x %08x %08x\n",
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x50U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x54U),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x58U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x5CU),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x60U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x6CU));
+  if (Slot1 != 0) {
+    volatile UINT32  *S1 = (volatile UINT32 *)(UINTN)Slot1;
+    Print (L"       OUT1: S=[%08x %08x %08x %08x] E0=[%08x %08x %08x %08x]\n",
+           S1[0], S1[1], S1[2], S1[3], S1[16], S1[17], S1[18], S1[19]);
+  }
   Print (L"       EPHY: %08x %08x %08x %08x %08x %08x %08x %08x\n",
          MmioRead32 (ZUMA_USB_PHY_BASE + 0x10000U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x10004U),
          MmioRead32 (ZUMA_USB_PHY_BASE + 0x10008U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x1000CU),
