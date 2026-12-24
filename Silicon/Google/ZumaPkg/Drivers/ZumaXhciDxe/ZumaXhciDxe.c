@@ -301,6 +301,36 @@ ZumaXhciDxeEntry (
 
     ZumaLogMark (0x91, MmioRead32 (Phy + 0x04));
     ZumaLogMark (0x92, MmioRead32 (Phy + 0x10));
+
+    // Stage 2ae: Dump & kick eUSB2 analog PHY @ 0x11110000 (phy_exynos_eusb_initiate)
+    {
+      UINTN  Eusb = Phy + 0x10000U;
+      ZumaLogMark (0x97, MmioRead32 (Eusb + 0x00));
+      ZumaLogMark (0x98, MmioRead32 (Eusb + 0x04));
+      ZumaLogMark (0x99, MmioRead32 (Eusb + 0x08));
+      ZumaLogMark (0x9A, MmioRead32 (Eusb + 0x0C));
+      ZumaLogMark (0x9B, MmioRead32 (Eusb + 0x14));
+      ZumaLogMark (0x9C, MmioRead32 (Eusb + 0x20));
+
+      // Exact reset release sequence from phy_exynos_eusb_initiate (0x42b8..0x4350)
+      MmioWrite32 (Eusb + 0x20, MmioRead32 (Eusb + 0x20) & ~0x40U);
+      MmioWrite32 (Eusb + 0x04, MmioRead32 (Eusb + 0x04) & ~1U);
+      for (D = 0; D < 50000; D++) {
+        __asm__ volatile ("yield");
+      }
+      MmioWrite32 (Eusb + 0x00, MmioRead32 (Eusb + 0x00) & ~1U);
+      for (D = 0; D < 50000; D++) {
+        __asm__ volatile ("yield");
+      }
+      MmioWrite32 (Eusb + 0x04, MmioRead32 (Eusb + 0x04) | 1U);
+      for (D = 0; D < 200000; D++) {
+        __asm__ volatile ("yield");
+      }
+      MmioWrite32 (Eusb + 0x00, MmioRead32 (Eusb + 0x00) & ~0x30U);
+
+      ZumaLogMark (0x9D, MmioRead32 (Eusb + 0x00));
+      ZumaLogMark (0x9E, MmioRead32 (Eusb + 0x04));
+    }
   }
 
   // Stop device controller if ABL left it running (fastboot boot)
