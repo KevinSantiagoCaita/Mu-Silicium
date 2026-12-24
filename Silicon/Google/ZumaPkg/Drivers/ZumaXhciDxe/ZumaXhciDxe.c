@@ -408,7 +408,7 @@ ZumaXhciDxeEntry (
     MmioWrite32 (Core + 0x30, 0x81201988U); // exact live Android GUCTL1
 
     V = MmioRead32 (Core + 0x100); // GUSB2PHYCFG0
-    MmioWrite32 (Core + 0x100, 0x00102400U); // Stage 2an: exact live Android Host value (ENBLSLPM=0, SUSPHY=0)
+    MmioWrite32 (Core + 0x100, 0x00101408U); // Stage 2az: test 16-bit UTMI (PHYIF=1, USBTRDTIM=5)
 
     V = MmioRead32 (Core + 0x1C0); // GUSB3PIPECTL0
     MmioWrite32 (Core + 0x1C0, 0x01021002U); // exact live Android GUSB3PIPECTL0 (bit 28 = 0)
