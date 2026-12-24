@@ -382,14 +382,31 @@ DumpXhciState (
                                 ? (UINT32)((Ptr - Seg0) / 16ULL) : 0;
       UINT32           Start  = (CurIdx >= 6) ? (CurIdx - 6) : 0;
       UINT32           k;
+      UINT64           AddrCmdPtr = 0;
       Print (L"       Seg0=0x%lx sz=%d cur=%d GFLADJ=0x%08x\n",
-             Seg0, SegSz, CurIdx, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC530U));
+             Seg0, SegSz, CurIdx, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC630U));
       for (k = Start; k < CurIdx + 2 && k < SegSz; k++) {
         volatile UINT32  *E = Ev + k * 4;
         if ((E[0] | E[1] | E[2] | E[3]) != 0) {
           Print (L"       EV[%d]: %08x %08x %08x %08x (t=%d cc=%d s=%d)\n",
                  k, E[0], E[1], E[2], E[3],
                  (E[3] >> 10) & 0x3F, (E[2] >> 24) & 0xFF, (E[3] >> 24) & 0xFF);
+          if ((((E[3] >> 10) & 0x3F) == 33) && (((E[2] >> 24) & 0xFF) == 4) && (AddrCmdPtr == 0)) {
+            AddrCmdPtr = ((UINT64)E[1] << 32) | E[0];
+          }
+        }
+      }
+      if (AddrCmdPtr != 0) {
+        volatile UINT32  *Trb = (volatile UINT32 *)(UINTN)AddrCmdPtr;
+        UINT64           InCtx = ((UINT64)Trb[1] << 32) | Trb[0];
+        Print (L"       ADDR_TRB@0x%lx: %08x %08x %08x %08x\n",
+               AddrCmdPtr, Trb[0], Trb[1], Trb[2], Trb[3]);
+        if (InCtx != 0) {
+          volatile UINT32  *C = (volatile UINT32 *)(UINTN)InCtx;
+          // CSZ=1 (64-byte contexts): +0x00 Ctrl, +0x40 Slot, +0x80 EP0
+          Print (L"       IC@0x%lx CTRL=[%08x %08x]\n", InCtx, C[0], C[1]);
+          Print (L"       SLOT=[%08x %08x %08x %08x]\n", C[16], C[17], C[18], C[19]);
+          Print (L"       EP0 =[%08x %08x %08x %08x %08x]\n", C[32], C[33], C[34], C[35], C[36]);
         }
       }
       // Also print any earlier Command Completion (t=33) if outside [Start, CurIdx+2)
