@@ -66,6 +66,28 @@ ZumaXhciDxeEntry (
     }
   }
 
+  // Apply exact dwc3_exynos_core_init register config from dwc3-exynos-usb.ko
+  // (base 0x1121C100; avoids crashing CORESOFTRESET/PHYSOFTRESET).
+  {
+    UINTN   Core = ZUMA_USB_DWC3_BASE + 0xC100U;
+    UINT32  V;
+
+    V = MmioRead32 (Core + 0x00); // GSBUSCFG0
+    MmioWrite32 (Core + 0x00, V | 0x22220009U);
+
+    V = MmioRead32 (Core + 0x04); // GSBUSCFG1
+    MmioWrite32 (Core + 0x04, V | 0x00000800U);
+
+    V = MmioRead32 (Core + 0x2C); // GUCTL
+    MmioWrite32 (Core + 0x2C, V | 0x00004000U);
+
+    V = MmioRead32 (Core + 0x100); // GUSB2PHYCFG0
+    MmioWrite32 (Core + 0x100, (V | 0x00000100U) & ~0x40000000U);
+
+    V = MmioRead32 (Core + 0x1C0); // GUSB3PIPECTL0
+    MmioWrite32 (Core + 0x1C0, ((V | 0x10000000U) & ~0x00380000U) | 0x00080000U);
+  }
+
   // Flip GCTL.PRTCAPDIR -> Host mode (1)
   Gctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL);
   Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST;
@@ -81,7 +103,7 @@ ZumaXhciDxeEntry (
              NULL,
              1,
              (UINTN)ZUMA_USB_DWC3_BASE,
-             (UINTN)0x10000
+             (UINTN)0x8000
              );
 
   ZumaLogMark (0x62, (UINT32)Status);
