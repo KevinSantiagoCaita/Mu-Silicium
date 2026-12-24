@@ -578,6 +578,28 @@ HookGetVariable (
   if (mInBootAa64) {
     BmBar (8, 0xFFFF8000U); // ORANGE: GetVariable entered
     Print (L"[GV] %s ... ", (VariableName != NULL) ? VariableName : L"(null)");
+    if ((VariableName != NULL) && (StrCmp (VariableName, L"SetupMode") == 0)) {
+      if ((DataSize != NULL) && (*DataSize >= 1) && (Data != NULL)) {
+        *(UINT8 *)Data = 1;
+        *DataSize      = 1;
+        if (Attributes != NULL) { *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS; }
+        Print (L"Spoof 1\n");
+        return EFI_SUCCESS;
+      }
+      if (DataSize != NULL) { *DataSize = 1; }
+      return EFI_BUFFER_TOO_SMALL;
+    }
+    if ((VariableName != NULL) && (StrCmp (VariableName, L"SecureBoot") == 0)) {
+      if ((DataSize != NULL) && (*DataSize >= 1) && (Data != NULL)) {
+        *(UINT8 *)Data = 0;
+        *DataSize      = 1;
+        if (Attributes != NULL) { *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS; }
+        Print (L"Spoof 0\n");
+        return EFI_SUCCESS;
+      }
+      if (DataSize != NULL) { *DataSize = 1; }
+      return EFI_BUFFER_TOO_SMALL;
+    }
   }
   St = mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
   if (mInBootAa64) {
