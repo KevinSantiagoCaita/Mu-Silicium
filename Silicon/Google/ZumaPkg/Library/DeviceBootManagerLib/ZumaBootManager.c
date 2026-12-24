@@ -661,10 +661,10 @@ HookLocateProtocol (
   EFI_STATUS  St;
 
   St = mOrigLocateProtocol (Protocol, Registration, Interface);
-  if (mInBootAa64 && !mInOwnPrint && (mLpCount < 10)) {
+  if (mInBootAa64 && !mInOwnPrint && (mLpCount < 30)) {
     mInOwnPrint = TRUE;
     mLpCount++;
-    Print (L"[LP%d] %g -> %r\n", mLpCount, Protocol, St);
+    Print (L"[LP%d] %08x -> %r\n", mLpCount, Protocol->Data1, St);
     mInOwnPrint = FALSE;
   }
   return St;
@@ -681,10 +681,10 @@ HookHandleProtocol (
 {
   EFI_STATUS  St;
 
-  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 12)) {
+  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 50)) {
     mInOwnPrint = TRUE;
     mHpCount++;
-    Print (L"[HP%d] %g ... ", mHpCount, Protocol);
+    Print (L"[HP%d] %08x ", mHpCount, Protocol->Data1);
     St = mOrigHandleProtocol (Handle, Protocol, Interface);
     Print (L"%r\n", St);
     mInOwnPrint = FALSE;
@@ -707,10 +707,10 @@ HookOpenProtocol (
 {
   EFI_STATUS  St;
 
-  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 12)) {
+  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 50)) {
     mInOwnPrint = TRUE;
     mHpCount++;
-    Print (L"[OP%d] %g ... ", mHpCount, Protocol);
+    Print (L"[OP%d] %08x ", mHpCount, Protocol->Data1);
     St = mOrigOpenProtocol (Handle, Protocol, Interface, AgentHandle, ControllerHandle, Attributes);
     Print (L"%r\n", St);
     mInOwnPrint = FALSE;
@@ -732,12 +732,12 @@ HookLocateHandleBuf (
 {
   EFI_STATUS  St;
 
-  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 12)) {
+  if (mInBootAa64 && !mInOwnPrint && (mHpCount < 50)) {
     mInOwnPrint = TRUE;
     mHpCount++;
-    Print (L"[LH%d] %g ... ", mHpCount, (Protocol != NULL) ? Protocol : &gEfiBlockIoProtocolGuid);
+    Print (L"[LH%d] %08x ", mHpCount, (Protocol != NULL) ? Protocol->Data1 : 0);
     St = mOrigLocateHandleBuf (SearchType, Protocol, SearchKey, NoHandles, Buffer);
-    Print (L"%r (%d)\n", St, (NoHandles != NULL && !EFI_ERROR (St)) ? *NoHandles : 0);
+    Print (L"%r(%d)\n", St, (NoHandles != NULL && !EFI_ERROR (St)) ? *NoHandles : 0);
     mInOwnPrint = FALSE;
     return St;
   }
