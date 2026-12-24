@@ -61,86 +61,22 @@ jobs:
           restore-keys: |
             build-shiba-
 
-      - name: Patch XhciDxe to skip HCRST & BiosOwnership + trace (Stage 2q)
+      - name: Patch XhciDxe to skip HCRST & BiosOwnership (Stage 2w)
         run: |
           git -C Mu_Basecore checkout -- MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c MdeModulePkg/Bus/Pci/XhciDxe/UsbHcMem.c
           python3 - <<'PY'
           import pathlib, re
           p = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c")
           src = p.read_text()
-          marker = "/* ZUMA_SKIP_HCRST */"
-          if marker not in src:
-              m = re.search(r'(EFI_STATUS\s+XhcResetHC\s*\([^)]*\)\s*\{)', src)
-              assert m, "XhcResetHC not found in XhciReg.c"
-              patch = m.group(1) + f"\n  {marker}\n  return EFI_SUCCESS;\n"
-              src = src[:m.start()] + patch + src[m.end():]
-              print("Patched XhcResetHC successfully")
-          bmark = "/* ZUMA_SKIP_BIOS_OWN */"
-          if bmark not in src:
-              for fn in ("XhcSetBiosOwnership", "XhcClearBiosOwnership"):
-                  m = re.search(rf'(VOID\s+{fn}\s*\([^)]*\)\s*\{{)', src)
-                  assert m, f"{fn} not found in XhciReg.c"
-                  src = src[:m.start()] + m.group(1) + f"\n  {bmark}\n  return;\n" + src[m.end():]
-              print("Patched XhcSetBiosOwnership/XhcClearBiosOwnership")
+          m = re.search(r'(EFI_STATUS\s+XhcResetHC\s*\([^)]*\)\s*\{)', src)
+          assert m, "XhcResetHC not found"
+          src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_HCRST */\n  return EFI_SUCCESS;\n" + src[m.end():]
+          for fn in ("XhcSetBiosOwnership", "XhcClearBiosOwnership"):
+              m = re.search(rf'(VOID\s+{fn}\s*\([^)]*\)\s*\{{)', src)
+              assert m, f"{fn} not found"
+              src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_BIOS_OWN */\n  return;\n" + src[m.end():]
           p.write_text(src)
-
-          c = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c")
-          csrc = c.read_text()
-          cmark = "/* ZUMA_XHC_TRACE_2Q */"
-          if cmark not in csrc:
-              repls = [
-                  ("XhcSetBiosOwnership (Xhc);", f'{cmark}\n  Print (L"    [XHC 1] SetBiosOwnership (skipped)\\n");\n  XhcSetBiosOwnership (Xhc);\n  Print (L"    [XHC 2] Calling ResetHC (skipped)\\n");'),
-                  ("XhcInitSched (Xhc);", 'Print (L"    [XHC 3] InitSched\\n");\n  XhcInitSched (Xhc);\n  Print (L"    [XHC 4] InitSched done\\n");'),
-                  ("XhcRunHC (Xhc, XHC_GENERIC_TIMEOUT);", 'Print (L"    [XHC 5] RunHC\\n");\n  XhcRunHC (Xhc, XHC_GENERIC_TIMEOUT);\n  Print (L"    [XHC 6] RunHC done\\n");'),
-                  ("Status = gBS->SetTimer (Xhc->PollTimer, TimerPeriodic, XHC_ASYNC_TIMER_INTERVAL);", 'Print (L"    [XHC 7] SetTimer\\n");\n  Status = gBS->SetTimer (Xhc->PollTimer, TimerPeriodic, XHC_ASYNC_TIMER_INTERVAL);\n  Print (L"    [XHC 8] SetTimer=%r\\n", Status);'),
-              ]
-              for old, new in repls:
-                  assert old in csrc, f"Missing in Xhci.c: {old}"
-                  csrc = csrc.replace(old, new)
-              c.write_text(csrc)
-              print("Patched Xhci.c trace successfully")
-          else:
-              print("Xhci.c already patched")
-
-          s = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c")
-          ssrc = s.read_text()
-          smark = "/* ZUMA_IS_TRACE_2T */"
-          if smark not in ssrc:
-              srepls = [
-                  ("Xhc->MemPool = UsbHcInitMemPool (Xhc->PciIo);", f'{smark}\n  Print (L"    [IS 1] InitMemPool\\n");\n  Xhc->MemPool = UsbHcInitMemPool (Xhc->PciIo);\n  Print (L"    [IS 2] MemPool=%p MaxSlots=%d\\n", Xhc->MemPool, Xhc->HcSParams1.Data.MaxSlots);\n  if (Xhc->MemPool == NULL) {{\n    Print (L"    [IS ERR] MemPool is NULL!\\n");\n    return;\n  }}'),
-                  ("Entries = (Xhc->MaxSlotsEn + 1) * sizeof (UINT64);", 'Print (L"    [IS 3] Alloc DCBAA\\n");\n  Entries = (Xhc->MaxSlotsEn + 1) * sizeof (UINT64);'),
-                  ("Xhc->MaxScratchpadBufs = MaxScratchpadBufs;", 'Xhc->MaxScratchpadBufs = MaxScratchpadBufs;\n  Print (L"    [IS 3a] Dcbaa=%p Scr=%d Pg=%d\\n", Dcbaa, MaxScratchpadBufs, Xhc->PageSize);'),
-                  ("ZeroMem (ScratchBuf, MaxScratchpadBufs * sizeof (UINT64));", 'Print (L"    [IS 3b] ScratchBuf=%p Status=%r\\n", ScratchBuf, Status);\n    ZeroMem (ScratchBuf, MaxScratchpadBufs * sizeof (UINT64));'),
-                  ("*(UINT64 *)Dcbaa = (UINT64)(UINTN)ScratchPhy;", 'Print (L"    [IS 3c] ScrLoop done ScratchPhy=0x%lx\\n", ScratchPhy);\n    *(UINT64 *)Dcbaa = (UINT64)(UINTN)ScratchPhy;'),
-                  ("Xhc->DCBAA = (UINT64 *)(UINTN)Dcbaa;", 'Print (L"    [IS 4] Write DCBAAP\\n");\n  Xhc->DCBAA = (UINT64 *)(UINTN)Dcbaa;'),
-                  ("CreateTransferRing (Xhc, CMD_RING_TRB_NUMBER, &Xhc->CmdRing);", 'Print (L"    [IS 5] CmdRing\\n");\n  CreateTransferRing (Xhc, CMD_RING_TRB_NUMBER, &Xhc->CmdRing);'),
-                  ("CreateEventRing (Xhc, &Xhc->EventRing);", 'Print (L"    [IS 6] EventRing\\n");\n  CreateEventRing (Xhc, &Xhc->EventRing);\n  Print (L"    [IS 7] EventRing done\\n");'),
-              ]
-              for old, new in srepls:
-                  assert old in ssrc, f"Missing in XhciSched.c: {old}"
-                  ssrc = ssrc.replace(old, new, 1)
-              s.write_text(ssrc)
-              print("Patched XhciSched.c trace successfully")
-          else:
-              print("XhciSched.c already patched")
-
-          m = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/UsbHcMem.c")
-          msrc = m.read_text()
-          mmark = "/* ZUMA_MEM_TRACE_2U */"
-          if mmark not in msrc:
-              mrepls = [
-                  ("if (EFI_ERROR (Status)) {\n    goto FREE_BITARRAY;\n  }", f'{mmark}\n  {{ volatile UINT32 *L = (volatile UINT32 *)(UINTN)0xFD7FE000U; UINT32 I = (L[0] == 0x53484231U) ? L[1] : 0; if (L[0] != 0x53484231U) {{ L[0] = 0x53484231U; L[1] = 0; }} if (I + 2 < 256) {{ L[2 + I * 2] = 0x70; L[2 + I * 2 + 1] = (UINT32)Status; L[4 + I * 2] = 0x71; L[4 + I * 2 + 1] = (UINT32)(UINTN)BufHost; L[1] = I + 2; }} }}\n  Print (L"    [MEM] AllocBuf(%d pg)=%r host=%p\\n", Pages, Status, BufHost);\n  if (EFI_ERROR (Status)) {{\n    goto FREE_BITARRAY;\n  }}'),
-                  ("if (EFI_ERROR (Status) || (Bytes != EFI_PAGES_TO_SIZE (Pages))) {\n    goto FREE_BUFFER;\n  }", '{ volatile UINT32 *L = (volatile UINT32 *)(UINTN)0xFD7FE000U; UINT32 I = L[1]; if (I + 2 < 256) { L[2 + I * 2] = 0x72; L[2 + I * 2 + 1] = (UINT32)Status; L[4 + I * 2] = 0x73; L[4 + I * 2 + 1] = (UINT32)MappedAddr; L[1] = I + 2; } }\n  Print (L"    [MEM] Map=%r bytes=%d addr=0x%lx\\n", Status, Bytes, MappedAddr);\n  if (EFI_ERROR (Status) || (Bytes != EFI_PAGES_TO_SIZE (Pages))) {\n    goto FREE_BUFFER;\n  }'),
-              ]
-              if '#include <Library/UefiLib.h>' not in msrc:
-                  msrc = msrc.replace('#include "Xhci.h"', '#include "Xhci.h"\n#include <Library/UefiLib.h>', 1)
-              for old, new in mrepls:
-                  assert old in msrc, f"Missing in UsbHcMem.c: {old}"
-                  msrc = msrc.replace(old, new, 1)
-              m.write_text(msrc)
-              print("Patched UsbHcMem.c trace successfully")
-          else:
-              print("UsbHcMem.c already patched")
+          print("Patched XhciReg.c cleanly (skip HCRST + BiosOwnership)")
           PY
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe

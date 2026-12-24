@@ -337,15 +337,68 @@ DeviceBootManagerUnableToBoot (
   VOID
   )
 {
-  //
-  // BootManagerLib draws the "no operating system" graphic next and then
-  // shuts the system down, which erases any text. Keep the diagnostics on
-  // screen instead: this is a bring-up build, not a usable firmware yet.
-  //
-  PrintStatus (L"no boot option");
-  Print (L" halting so the diagnostics stay readable\n");
+  UINT32  OpBase;
+  UINT32  LastP1;
+  UINT32  LastP2;
+  UINTN   LastUsbIo;
+  UINTN   LastBlk;
+  UINTN   LastFs;
+  UINT32  P1;
+  UINT32  P2;
+  UINTN   UsbIo;
+  UINTN   Blk;
+  UINTN   Fs;
+  UINT32  Tick;
+  UINT32  i;
 
-  CpuDeadLoop ();
+  PrintStatus (L"no boot option");
+  Print (L"    Watching USB ports live (connect device / flip tablet UMS)...\n");
+
+  OpBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
+  LastP1    = MmioRead32 (OpBase + 0x400);
+  LastP2    = MmioRead32 (OpBase + 0x410);
+  LastUsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
+  LastBlk   = CountHandles (&gEfiBlockIoProtocolGuid);
+  LastFs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
+  Tick      = 0;
+
+  while (TRUE) {
+    for (i = 0; i < 4000000; i++) {
+      __asm__ volatile ("yield");
+    }
+
+    Tick++;
+    P1    = MmioRead32 (OpBase + 0x400);
+    P2    = MmioRead32 (OpBase + 0x410);
+    UsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
+    Blk   = CountHandles (&gEfiBlockIoProtocolGuid);
+    Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
+
+    if ((P1 != LastP1) || (P2 != LastP2) || (UsbIo != LastUsbIo) || (Blk != LastBlk) || (Fs != LastFs)) {
+      Print (L"    [%d] P1=0x%08x(CCS=%d) P2=0x%08x(CCS=%d) UsbIo=%d blk=%d fs=%d\n",
+             Tick, P1, P1 & 1, P2, P2 & 1, UsbIo, Blk, Fs);
+
+      if ((((P1 & 1) != 0) && ((LastP1 & 1) == 0)) ||
+          (((P2 & 1) != 0) && ((LastP2 & 1) == 0)))
+      {
+        Print (L"    -> Link detected! Re-running ConnectAll()...\n");
+        EfiBootManagerConnectAll ();
+        UsbIo = CountHandles (&gEfiUsbIoProtocolGuid);
+        Blk   = CountHandles (&gEfiBlockIoProtocolGuid);
+        Fs    = CountHandles (&gEfiSimpleFileSystemProtocolGuid);
+        Print (L"    -> Post-Connect: UsbIo=%d blk=%d fs=%d\n", UsbIo, Blk, Fs);
+        if (Blk > 0) {
+          PrintPartitionTable ();
+        }
+      }
+
+      LastP1    = P1;
+      LastP2    = P2;
+      LastUsbIo = UsbIo;
+      LastBlk   = Blk;
+      LastFs    = Fs;
+    }
+  }
 }
 
 VOID
