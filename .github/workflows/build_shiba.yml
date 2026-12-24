@@ -77,6 +77,13 @@ jobs:
               src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_BIOS_OWN */\n  return;\n" + src[m.end():]
           p.write_text(src)
           print("Patched XhciReg.c cleanly (skip HCRST + BiosOwnership)")
+          # Stage 2au: temporarily set BSR=1 on ADDRESS_DEVICE to isolate DMA/context vs wire SET_ADDRESS
+          ps = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c")
+          ss = ps.read_text()
+          ss_new, n = re.subn(r'(CmdTrbAddr\.BSR\s*=\s*)0\s*;', r'\g<1>1;', ss)
+          print(f"Stage 2au: patched CmdTrbAddr.BSR count={n}")
+          assert n >= 1, "CmdTrbAddr.BSR not found"
+          ps.write_text(ss_new)
           PY
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe

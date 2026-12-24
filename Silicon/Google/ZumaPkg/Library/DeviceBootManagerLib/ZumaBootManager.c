@@ -432,6 +432,11 @@ DumpXhciState (
          BmI2cRead (0x3EU, 0x60U), BmI2cRead (0x3EU, 0xB2U),
          BmI2cRead (0x3EU, 0xA3U), BmI2cRead (0x3EU, 0xA4U),
          BmI2cRead (0x3EU, 0xB7U), BmI2cRead (0x25U, 0x93U));
+  Print (L"       EPHY: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x10000U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x10004U),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x10008U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x1000CU),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x10010U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x10014U),
+         MmioRead32 (ZUMA_USB_PHY_BASE + 0x10018U), MmioRead32 (ZUMA_USB_PHY_BASE + 0x10020U));
   Print (L"       DCBAAP=0x%lx Slot1=0x%lx CRCR=0x%lx ERDP=0x%lx\n",
          Dcbaap, Slot1, Crcr, Erdp);
   if (Erstba != 0) {
