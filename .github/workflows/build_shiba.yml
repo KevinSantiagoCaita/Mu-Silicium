@@ -77,19 +77,6 @@ jobs:
               src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_BIOS_OWN */\n  return;\n" + src[m.end():]
           p.write_text(src)
           print("Patched XhciReg.c cleanly (skip HCRST + BiosOwnership)")
-          # Stage 2aw: patch ALL TRB_TYPE_ADDRESS_DEV sites (32-bit AND 64-bit XhcInitializeDeviceSlot64!)
-          ps = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c")
-          ss = ps.read_text()
-          hdr = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.h").read_text()
-          bsr_field = "BSR" if re.search(r'\bBSR\s*:', hdr) else "Bsr"
-          ss_new, n = re.subn(
-              r'(\w+)\.Type\s*=\s*TRB_TYPE_ADDRESS_DEV\s*;',
-              lambda m: f"{m.group(0)}\n  {m.group(1)}.{bsr_field} = 1;",
-              ss,
-          )
-          assert n > 0, "TRB_TYPE_ADDRESS_DEV assignment not found"
-          print(f"Stage 2aw: set {bsr_field} = 1 at {n} TRB_TYPE_ADDRESS_DEV site(s)")
-          ps.write_text(ss_new)
           PY
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
           rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe

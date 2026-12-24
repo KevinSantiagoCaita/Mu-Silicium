@@ -414,9 +414,9 @@ ZumaXhciDxeEntry (
     MmioWrite32 (Core + 0x1C0, 0x01021002U); // exact live Android GUSB3PIPECTL0 (bit 28 = 0)
   }
 
-  // Flip GCTL.PRTCAPDIR -> Host mode (1)
+  // Flip GCTL.PRTCAPDIR -> Host mode (1) and set DSBLCLKGTNG (bit 0) for Host stability
   Gctl = MmioRead32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL);
-  Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST;
+  Gctl = (Gctl & ~DWC3_GCTL_PRTCAP_MASK) | DWC3_GCTL_PRTCAP_HOST | 1U;
   MmioWrite32 (ZUMA_USB_DWC3_BASE + DWC3_GCTL, Gctl);
 
   // Stage 2as: Now re-enable TUSB2E11 (0x3E:0xB2 = 0x00) while DWC3 & eUSB2 are in Host mode,
