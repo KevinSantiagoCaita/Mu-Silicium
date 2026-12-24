@@ -237,6 +237,10 @@ ZumaTcpcProbeAndSetDfp (
         ZumaLogMark (0x8C, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0xB2U));
       }
       ZumaLogMark (0x8D, (UINT32)I2cReadReg (Base, EUSB_REPEATER_ADDR, 0x50U));
+      // Stage 2ai: match live Android eusb_repeater values from p8_dev.txt
+      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x50U, 0x0AU);
+      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0x60U, 0x10U);
+      I2cWriteReg (Base, EUSB_REPEATER_ADDR, 0xB6U, 0xC0U);
     }
   }
 }
@@ -378,22 +382,23 @@ ZumaXhciDxeEntry (
     UINT32  V;
 
     V = MmioRead32 (Core + 0x00); // GSBUSCFG0
-    MmioWrite32 (Core + 0x00, V | 0x22220009U);
+    MmioWrite32 (Core + 0x00, 0x2222000FU);
 
     V = MmioRead32 (Core + 0x04); // GSBUSCFG1
-    MmioWrite32 (Core + 0x04, V | 0x00000800U);
+    MmioWrite32 (Core + 0x04, 0x00002F00U);
 
     V = MmioRead32 (Core + 0x2C); // GUCTL
     ZumaLogMark (0xA3, V);
-    V = ((V | 0x00004000U) & 0x003FFFFFU) | 0x0D000000U; // REFCLKPER=0x34 (19.2 MHz)
-    MmioWrite32 (Core + 0x2C, V);
+    MmioWrite32 (Core + 0x2C, 0x0D0368C8U); // exact live Android GUCTL (incl REFCLKPER=0x34)
     ZumaLogMark (0xA4, MmioRead32 (Core + 0x2C));
+
+    MmioWrite32 (Core + 0x30, 0x81201988U); // exact live Android GUCTL1
 
     V = MmioRead32 (Core + 0x100); // GUSB2PHYCFG0
     MmioWrite32 (Core + 0x100, (V | 0x00000100U) & ~0x40000000U);
 
     V = MmioRead32 (Core + 0x1C0); // GUSB3PIPECTL0
-    MmioWrite32 (Core + 0x1C0, ((V | 0x10000000U) & ~0x00380000U) | 0x00080000U);
+    MmioWrite32 (Core + 0x1C0, 0x01021002U); // exact live Android GUSB3PIPECTL0 (bit 28 = 0)
   }
 
   // Flip GCTL.PRTCAPDIR -> Host mode (1)
