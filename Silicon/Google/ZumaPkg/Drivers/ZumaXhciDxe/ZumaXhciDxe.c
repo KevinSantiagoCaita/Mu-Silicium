@@ -384,7 +384,10 @@ ZumaXhciDxeEntry (
     MmioWrite32 (Core + 0x04, V | 0x00000800U);
 
     V = MmioRead32 (Core + 0x2C); // GUCTL
-    MmioWrite32 (Core + 0x2C, V | 0x00004000U);
+    ZumaLogMark (0xA3, V);
+    V = ((V | 0x00004000U) & 0x003FFFFFU) | 0x0D000000U; // REFCLKPER=0x34 (19.2 MHz)
+    MmioWrite32 (Core + 0x2C, V);
+    ZumaLogMark (0xA4, MmioRead32 (Core + 0x2C));
 
     V = MmioRead32 (Core + 0x100); // GUSB2PHYCFG0
     MmioWrite32 (Core + 0x100, (V | 0x00000100U) & ~0x40000000U);
