@@ -63,6 +63,7 @@ jobs:
 
       - name: Patch XhciDxe to skip HCRST & BiosOwnership + trace (Stage 2q)
         run: |
+          git -C Mu_Basecore checkout -- MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c
           python3 - <<'PY'
           import pathlib, re
           p = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c")
@@ -103,11 +104,14 @@ jobs:
 
           s = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c")
           ssrc = s.read_text()
-          smark = "/* ZUMA_IS_TRACE_2R */"
+          smark = "/* ZUMA_IS_TRACE_2S */"
           if smark not in ssrc:
               srepls = [
                   ("Xhc->MemPool = UsbHcInitMemPool (Xhc->PciIo);", f'{smark}\n  Print (L"    [IS 1] InitMemPool\\n");\n  Xhc->MemPool = UsbHcInitMemPool (Xhc->PciIo);\n  Print (L"    [IS 2] Write CONFIG MaxSlots=%d\\n", Xhc->HcSParams1.Data.MaxSlots);'),
                   ("Entries = (Xhc->MaxSlotsEn + 1) * sizeof (UINT64);", 'Print (L"    [IS 3] Alloc DCBAA\\n");\n  Entries = (Xhc->MaxSlotsEn + 1) * sizeof (UINT64);'),
+                  ("Xhc->MaxScratchpadBufs = MaxScratchpadBufs;", 'Xhc->MaxScratchpadBufs = MaxScratchpadBufs;\n  Print (L"    [IS 3a] Dcbaa=%p Scr=%d Pg=%d\\n", Dcbaa, MaxScratchpadBufs, Xhc->PageSize);'),
+                  ("ZeroMem (ScratchBuf, MaxScratchpadBufs * sizeof (UINT64));", 'Print (L"    [IS 3b] ScratchBuf=%p Status=%r\\n", ScratchBuf, Status);\n    ZeroMem (ScratchBuf, MaxScratchpadBufs * sizeof (UINT64));'),
+                  ("*(UINT64 *)Dcbaa = (UINT64)(UINTN)ScratchPhy;", 'Print (L"    [IS 3c] ScrLoop done ScratchPhy=0x%lx\\n", ScratchPhy);\n    *(UINT64 *)Dcbaa = (UINT64)(UINTN)ScratchPhy;'),
                   ("Xhc->DCBAA = (UINT64 *)(UINTN)Dcbaa;", 'Print (L"    [IS 4] Write DCBAAP\\n");\n  Xhc->DCBAA = (UINT64 *)(UINTN)Dcbaa;'),
                   ("CreateTransferRing (Xhc, CMD_RING_TRB_NUMBER, &Xhc->CmdRing);", 'Print (L"    [IS 5] CmdRing\\n");\n  CreateTransferRing (Xhc, CMD_RING_TRB_NUMBER, &Xhc->CmdRing);'),
                   ("CreateEventRing (Xhc, &Xhc->EventRing);", 'Print (L"    [IS 6] EventRing\\n");\n  CreateEventRing (Xhc, &Xhc->EventRing);\n  Print (L"    [IS 7] EventRing done\\n");'),
