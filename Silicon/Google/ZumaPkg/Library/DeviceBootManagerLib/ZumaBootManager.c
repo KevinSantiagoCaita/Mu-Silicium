@@ -567,7 +567,8 @@ TryBootWindowsFromFs (
         continue;
       }
 
-      Print (L"    [WIN11] LoadImage OK! Starting BOOTAA64.EFI...\n");
+      Print (L"    [WIN11] LoadImage OK! Starting BOOTAA64.EFI in 3s...\n");
+      gBS->Stall (3000000);
       ExitDataSize = 0;
       ExitData     = NULL;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
