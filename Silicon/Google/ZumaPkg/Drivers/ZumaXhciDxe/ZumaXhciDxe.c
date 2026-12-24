@@ -393,7 +393,7 @@ ZumaXhciDxeEntry (
 
     V = MmioRead32 (Core + 0x2C); // GUCTL
     ZumaLogMark (0xA3, V);
-    MmioWrite32 (Core + 0x2C, 0x0D0368C8U); // exact live Android GUCTL (incl REFCLKPER=0x34)
+    // Stage 3d: Preserve ABL's GUCTL (incl. exact REFCLKPER matching EPHY 0xB8 / 26 MHz)
     ZumaLogMark (0xA4, MmioRead32 (Core + 0x2C));
 
     MmioWrite32 (Core + 0x30, 0x81201988U); // exact live Android GUCTL1

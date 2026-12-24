@@ -467,8 +467,10 @@ DumpXhciState (
       UINT32           Start  = (CurIdx >= 6) ? (CurIdx - 6) : 0;
       UINT32           k;
       UINT64           AddrCmdPtr = 0;
-      Print (L"       Seg0=0x%lx sz=%d cur=%d GFLADJ=0x%08x\n",
-             Seg0, SegSz, CurIdx, MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC630U));
+      Print (L"       Seg0=0x%lx sz=%d cur=%d GFLADJ=0x%08x GUCTL=0x%08x\n",
+             Seg0, SegSz, CurIdx,
+             MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC630U),
+             MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC12CU));
       for (k = Start; k < CurIdx + 2 && k < SegSz; k++) {
         volatile UINT32  *E = Ev + k * 4;
         if ((E[0] | E[1] | E[2] | E[3]) != 0) {
