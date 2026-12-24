@@ -254,6 +254,12 @@ PrintStatus (
 
   {
     UINT32  OpBase;
+    UINT32  i;
+
+    Print (L"    S2MPU +00=0x%08x +04=0x%08x +20=0x%08x\n",
+           MmioRead32 (0x11070000U + 0x00),
+           MmioRead32 (0x11070000U + 0x04),
+           MmioRead32 (0x11070000U + 0x20));
 
     Print (L"    HOST GCTL=0x%08x (PRTCAP=%d) GSTS=0x%08x (CURMOD=%d)\n",
            MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC110),
@@ -262,10 +268,21 @@ PrintStatus (
            MmioRead32 (ZUMA_USB_DWC3_BASE + 0xC118) & 3);
 
     OpBase = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
-    Print (L"    XHCI USBCMD=0x%08x USBSTS=0x%08x\n",
+    Print (L"    PRE-RS  USBCMD=0x%08x USBSTS=0x%08x\n",
            MmioRead32 (OpBase + 0x00),
            MmioRead32 (OpBase + 0x04));
 
+    // Test USBCMD.RS=1 WITHOUT HCRST!
+    MmioWrite32 (OpBase + 0x400, MmioRead32 (OpBase + 0x400) | (1U << 9));
+    MmioWrite32 (OpBase + 0x410, MmioRead32 (OpBase + 0x410) | (1U << 9));
+    MmioWrite32 (OpBase + 0x00, MmioRead32 (OpBase + 0x00) | 1U);
+    for (i = 0; i < 2000000; i++) {
+      __asm__ volatile ("yield");
+    }
+
+    Print (L"    POST-RS USBCMD=0x%08x USBSTS=0x%08x\n",
+           MmioRead32 (OpBase + 0x00),
+           MmioRead32 (OpBase + 0x04));
     Print (L"    PORT1=0x%08x (CCS=%d) PORT2=0x%08x (CCS=%d)\n",
            MmioRead32 (OpBase + 0x400),
            MmioRead32 (OpBase + 0x400) & 1,
