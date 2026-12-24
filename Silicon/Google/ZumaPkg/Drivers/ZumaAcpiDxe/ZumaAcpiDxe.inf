@@ -1,0 +1,33 @@
+##
+#  Minimal ACPI table installer for Google Pixel 8 (shiba / Tensor G3 Zuma).
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = ZumaAcpiDxe
+  FILE_GUID                      = 8B2E41D0-9C64-47F2-A3E1-7C5D0B92E410
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = ZumaAcpiDxeEntry
+
+[Sources]
+  ZumaAcpiDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  ZumaPkg/ZumaPkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib
+  DebugLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Protocols]
+  gEfiAcpiTableProtocolGuid      ## CONSUMES
+
+[Depex]
+  gEfiAcpiTableProtocolGuid

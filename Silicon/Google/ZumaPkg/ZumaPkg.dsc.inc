@@ -91,3 +91,9 @@
   ZumaPkg/Drivers/ZumaXhciDxe/ZumaXhciDxe.inf
   MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
+
+  #
+  # Stage 3: Minimal Zuma ACPI tables (DSDT, FADT, MADT, GTDT)
+  #
+  MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
+  ZumaPkg/Drivers/ZumaAcpiDxe/ZumaAcpiDxe.inf

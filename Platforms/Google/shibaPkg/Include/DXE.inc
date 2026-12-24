@@ -36,6 +36,10 @@
   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
 
+  # Stage 3: Minimal Zuma ACPI tables (DSDT, FADT, MADT, GTDT)
+  INF MdeModulePkg/Universal/Acpi/AcpiTableDxe/AcpiTableDxe.inf
+  INF ZumaPkg/Drivers/ZumaAcpiDxe/ZumaAcpiDxe.inf
+
 !if $(UNIXNU_PAYLOAD) == 1
   # UniXNU: the payload volume BootShim copies into the reserved window, the
   # bootloader FDT initrd, and the XNU loader. All are only present in a
