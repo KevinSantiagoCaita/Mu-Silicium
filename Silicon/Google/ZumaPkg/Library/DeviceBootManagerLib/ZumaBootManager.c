@@ -592,6 +592,51 @@ STATIC UINTN                   mRbCount              = 0;
 STATIC UINTN                   mBootAa64Base         = 0;
 STATIC UINTN                   mBootAa64Size         = 0;
 STATIC BOOLEAN                 mHbToggle             = FALSE;
+STATIC UINTN                   mAfterRb4Ticks        = 0;
+STATIC UINT8                   *mTrapVbar            = NULL;
+STATIC BOOLEAN                 mTrapArmed            = FALSE;
+
+STATIC
+VOID
+EFIAPI
+ZumaDumpStuck (
+  IN UINT64  Elr,
+  IN UINT64  Spsr,
+  IN UINT64  Lr
+  )
+{
+  UINT64            Rva = (Elr >= mBootAa64Base && mBootAa64Base != 0) ? (Elr - mBootAa64Base) : 0;
+  volatile UINT32   *Ins = (volatile UINT32 *)(UINTN)(Elr & ~3ULL);
+
+  BmBar (13, 0xFFFF00FFU); // MAGENTA: trapped stuck PC!
+  Print (L"\n[STUCK] ELR=%lx RVA=%lx LR=%lx SPSR=%lx\n", Elr, Rva, Lr, Spsr);
+  if ((Elr >= 0x80000000ULL) && (Elr < 0x100000000ULL)) {
+    Print (L"[INS] %08x %08x %08x %08x\n", Ins[0], Ins[1], Ins[2], Ins[3]);
+    Print (L"[PRV] %08x %08x %08x %08x\n", Ins[-4], Ins[-3], Ins[-2], Ins[-1]);
+  }
+  while (TRUE) {
+    __asm__ volatile ("wfi");
+  }
+}
+
+STATIC
+VOID
+WriteTrapStub (
+  IN UINT8   *Slot,
+  IN UINT64  FnAddr
+  )
+{
+  volatile UINT32  *Code = (volatile UINT32 *)Slot;
+  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 24);
+
+  Code[0] = 0xD53C4020U; // mrs x0, elr_el2
+  Code[1] = 0xD53C4001U; // mrs x1, spsr_el2
+  Code[2] = 0xAA1E03E2U; // mov x2, x30
+  Code[3] = 0x58000063U; // ldr x3, [pc, #12]
+  Code[4] = 0xD63F0060U; // blr x3
+  Code[5] = 0x14000000U; // b .
+  *Lit    = FnAddr;
+}
 
 STATIC
 VOID
@@ -629,6 +674,27 @@ ZumaHbTimer (
   if (mInBootAa64) {
     mHbToggle = !mHbToggle;
     BmBar (14, mHbToggle ? 0xFF00FF00U : 0xFF0000FFU);
+    if ((mRbCount >= 4) && !mTrapArmed && (mTrapVbar != NULL)) {
+      mAfterRb4Ticks++;
+      if (mAfterRb4Ticks >= 5) {
+        UINT64  CurVbar;
+        UINTN   Off;
+        mTrapArmed = TRUE;
+        __asm__ volatile ("mrs %0, vbar_el2" : "=r" (CurVbar));
+        CopyMem (mTrapVbar, (VOID *)(UINTN)CurVbar, 2048);
+        WriteTrapStub (mTrapVbar + 0x080, (UINT64)(UINTN)ZumaDumpStuck);
+        WriteTrapStub (mTrapVbar + 0x280, (UINT64)(UINTN)ZumaDumpStuck);
+        for (Off = 0; Off < 2048; Off += 64) {
+          __asm__ volatile ("dc cvau, %0" :: "r" (mTrapVbar + Off) : "memory");
+        }
+        __asm__ volatile ("dsb ish" ::: "memory");
+        for (Off = 0; Off < 2048; Off += 64) {
+          __asm__ volatile ("ic ivau, %0" :: "r" (mTrapVbar + Off) : "memory");
+        }
+        __asm__ volatile ("dsb ish; isb" ::: "memory");
+        __asm__ volatile ("msr vbar_el2, %0; isb" :: "r" (mTrapVbar) : "memory");
+      }
+    }
   }
 }
 
@@ -1389,6 +1455,7 @@ TryBootWindowsFromFs (
           Print (L"    [EXC] reg=%r\n", Status);
         }
         if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ZumaHbTimer, NULL, &HbEv))) {
+          mTrapVbar = (UINT8 *)AllocatePages (1);
           gBS->SetTimer (HbEv, TimerPeriodic, 10000000); // 1s
         }
       }
