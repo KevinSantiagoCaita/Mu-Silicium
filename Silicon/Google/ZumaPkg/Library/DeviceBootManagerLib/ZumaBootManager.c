@@ -552,6 +552,9 @@ STATIC EFI_TEXT_CLEAR_SCREEN   mOrigClearScreen      = NULL;
 STATIC EFI_TEXT_STRING         mOrigOutputString     = NULL;
 STATIC EFI_RESET_SYSTEM        mOrigResetSystem      = NULL;
 STATIC EFI_LOCATE_PROTOCOL     mOrigLocateProtocol   = NULL;
+STATIC BOOLEAN                 mInBootAa64           = FALSE;
+STATIC BOOLEAN                 mInOwnPrint           = FALSE;
+#if 0
 STATIC EFI_HANDLE_PROTOCOL     mOrigHandleProtocol   = NULL;
 STATIC EFI_OPEN_PROTOCOL       mOrigOpenProtocol     = NULL;
 STATIC EFI_LOCATE_HANDLE_BUFFER mOrigLocateHandleBuf = NULL;
@@ -564,8 +567,6 @@ STATIC EFI_SET_WATCHDOG_TIMER  mOrigSetWatchdogTimer = NULL;
 STATIC EFI_EXIT                mOrigExit             = NULL;
 STATIC EFI_BLOCK_READ          mOrigBlockRead        = NULL;
 STATIC EFI_BLOCK_IO_PROTOCOL   *mWrappedBlockIo      = NULL;
-STATIC BOOLEAN                 mInBootAa64           = FALSE;
-STATIC BOOLEAN                 mInOwnPrint           = FALSE;
 STATIC UINTN                   mLpCount              = 0;
 STATIC UINTN                   mHpCount              = 0;
 STATIC EFI_IMAGE_LOAD          mOrigLoadImage        = NULL;
@@ -588,7 +589,6 @@ STATIC UINTN                   mFpCount              = 0;
 STATIC UINTN                   mApoolCount           = 0;
 STATIC UINTN                   mMiscCount            = 0;
 STATIC UINTN                   mRbCount              = 0;
-
 STATIC EFI_RAISE_TPL           mOrigRaiseTpl         = NULL;
 STATIC EFI_SET_TIMER           mOrigSetTimer         = NULL;
 STATIC EFI_CLOSE_EVENT         mOrigCloseEvent       = NULL;
@@ -596,6 +596,7 @@ STATIC EFI_SIGNAL_EVENT        mOrigSignalEvent      = NULL;
 STATIC EFI_COPY_MEM            mOrigCopyMem          = NULL;
 STATIC EFI_SET_MEM             mOrigSetMem           = NULL;
 STATIC UINTN                   mT3Count              = 0;
+#endif
 STATIC UINTN                   mBootAa64Base         = 0;
 STATIC UINTN                   mBootAa64Size         = 0;
 STATIC BOOLEAN                 mHbToggle             = FALSE;
@@ -924,15 +925,12 @@ ZumaHbTimer (
   if (mInBootAa64) {
     mHbToggle = !mHbToggle;
     BmBar (14, mHbToggle ? 0xFF00FF00U : 0xFF0000FFU);
-    if ((mRbCount >= 4) && !mTrapArmed && (mTrapVbar != NULL)) {
+    if (!mTrapArmed && (mTrapVbar != NULL)) {
       mAfterRb4Ticks++;
-      if (mAfterRb4Ticks == 1) {
-        BmBar (13, 0xFFFFFF00U); // YELLOW: timer STILL alive 1s after RB4!
-      }
-      if (mAfterRb4Ticks >= 3) {
+      if (mAfterRb4Ticks >= 15) {
         UINT64  CurVbar;
         UINTN   Off;
-        BmBar (12, 0xFF00FFFFU); // CYAN: arming VBAR_EL2 trap!
+        BmBar (12, 0xFF00FFFFU); // CYAN: arming VBAR_EL2 trap after 15s!
         mTrapArmed = TRUE;
         __asm__ volatile ("mrs %0, vbar_el2" : "=r" (CurVbar));
         CopyMem (mTrapVbar, (VOID *)(UINTN)CurVbar, 2048);
@@ -978,48 +976,29 @@ HookGetVariable (
   OUT    VOID      *Data OPTIONAL
   )
 {
-  EFI_STATUS  St;
-
-  if (mInBootAa64 && !mInOwnPrint) {
-    mInOwnPrint = TRUE;
-    BmBar (8, 0xFFFF8000U); // ORANGE: GetVariable entered
-    Print (L"[GV] %s ... ", (VariableName != NULL) ? VariableName : L"(null)");
-    if ((VariableName != NULL) && (StrCmp (VariableName, L"SetupMode") == 0)) {
+  if (mInBootAa64 && (VariableName != NULL)) {
+    if (StrCmp (VariableName, L"SetupMode") == 0) {
       if ((DataSize != NULL) && (*DataSize >= 1) && (Data != NULL)) {
         *(UINT8 *)Data = 1;
         *DataSize      = 1;
         if (Attributes != NULL) { *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS; }
-        Print (L"Spoof 1\n");
-        mInOwnPrint = FALSE;
         return EFI_SUCCESS;
       }
       if (DataSize != NULL) { *DataSize = 1; }
-      mInOwnPrint = FALSE;
       return EFI_BUFFER_TOO_SMALL;
     }
-    if ((VariableName != NULL) && (StrCmp (VariableName, L"SecureBoot") == 0)) {
+    if (StrCmp (VariableName, L"SecureBoot") == 0) {
       if ((DataSize != NULL) && (*DataSize >= 1) && (Data != NULL)) {
         *(UINT8 *)Data = 0;
         *DataSize      = 1;
         if (Attributes != NULL) { *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS; }
-        Print (L"Spoof 0\n");
-        mInOwnPrint = FALSE;
         return EFI_SUCCESS;
       }
       if (DataSize != NULL) { *DataSize = 1; }
-      mInOwnPrint = FALSE;
       return EFI_BUFFER_TOO_SMALL;
     }
-    mInOwnPrint = FALSE;
   }
-  St = mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
-  if (mInBootAa64 && !mInOwnPrint) {
-    mInOwnPrint = TRUE;
-    BmBar (11, 0xFF8000FFU); // PURPLE: GetVariable returned
-    Print (L"%r\n", St);
-    mInOwnPrint = FALSE;
-  }
-  return St;
+  return mOrigGetVariable (VariableName, VendorGuid, Attributes, DataSize, Data);
 }
 
 STATIC
@@ -1046,6 +1025,7 @@ HookResetSystem (
   mOrigResetSystem (ResetType, ResetStatus, DataSize, ResetData);
 }
 
+#if 0
 STATIC
 EFI_STATUS
 EFIAPI
@@ -1630,6 +1610,7 @@ HookLocateHandleBuf (
   }
   return mOrigLocateHandleBuf (SearchType, Protocol, SearchKey, NoHandles, Buffer);
 }
+#endif
 
 STATIC
 EFI_STATUS
@@ -1760,130 +1741,6 @@ TryBootWindowsFromFs (
       if (mOrigResetSystem == NULL) {
         mOrigResetSystem = gRT->ResetSystem;
         gRT->ResetSystem = HookResetSystem;
-      }
-      if (mOrigLocateProtocol == NULL) {
-        mOrigLocateProtocol = gBS->LocateProtocol;
-        gBS->LocateProtocol = HookLocateProtocol;
-      }
-      if (mOrigHandleProtocol == NULL) {
-        mOrigHandleProtocol = gBS->HandleProtocol;
-        gBS->HandleProtocol = HookHandleProtocol;
-      }
-      if (mOrigOpenProtocol == NULL) {
-        mOrigOpenProtocol = gBS->OpenProtocol;
-        gBS->OpenProtocol = HookOpenProtocol;
-      }
-      if (mOrigLocateHandleBuf == NULL) {
-        mOrigLocateHandleBuf = gBS->LocateHandleBuffer;
-        gBS->LocateHandleBuffer = HookLocateHandleBuf;
-      }
-      if (mOrigLocateDevicePath == NULL) {
-        mOrigLocateDevicePath = gBS->LocateDevicePath;
-        gBS->LocateDevicePath = HookLocateDevicePath;
-      }
-      if (mOrigLocateHandle == NULL) {
-        mOrigLocateHandle = gBS->LocateHandle;
-        gBS->LocateHandle = HookLocateHandle;
-      }
-      if (mOrigGetMemoryMap == NULL) {
-        mOrigGetMemoryMap = gBS->GetMemoryMap;
-        gBS->GetMemoryMap = HookGetMemoryMap;
-      }
-      if (mOrigAllocatePages == NULL) {
-        mOrigAllocatePages = gBS->AllocatePages;
-        gBS->AllocatePages = HookAllocatePages;
-      }
-      if (mOrigWaitForEvent == NULL) {
-        mOrigWaitForEvent = gBS->WaitForEvent;
-        gBS->WaitForEvent = HookWaitForEvent;
-      }
-      if (mOrigSetWatchdogTimer == NULL) {
-        mOrigSetWatchdogTimer = gBS->SetWatchdogTimer;
-        gBS->SetWatchdogTimer = HookSetWatchdogTimer;
-      }
-      if (mOrigExit == NULL) {
-        mOrigExit = gBS->Exit;
-        gBS->Exit = HookExit;
-      }
-      if (mOrigSetVariable == NULL) {
-        mOrigSetVariable = gRT->SetVariable;
-        gRT->SetVariable = HookSetVariable;
-      }
-      if (mOrigGetTime == NULL) {
-        mOrigGetTime = gRT->GetTime;
-        gRT->GetTime = HookGetTime;
-      }
-      if (mOrigFreePages == NULL) {
-        mOrigFreePages = gBS->FreePages;
-        gBS->FreePages = HookFreePages;
-      }
-      if (mOrigCalcCrc32 == NULL) {
-        mOrigCalcCrc32 = gBS->CalculateCrc32;
-        gBS->CalculateCrc32 = HookCalcCrc32;
-      }
-      if (mOrigStall == NULL) {
-        mOrigStall = gBS->Stall;
-        gBS->Stall = HookStall;
-      }
-      if (mOrigCreateEvent == NULL) {
-        mOrigCreateEvent = gBS->CreateEvent;
-        gBS->CreateEvent = HookCreateEvent;
-      }
-      if (mOrigCheckEvent == NULL) {
-        mOrigCheckEvent = gBS->CheckEvent;
-        gBS->CheckEvent = HookCheckEvent;
-      }
-      if (mOrigAllocatePool == NULL) {
-        mOrigAllocatePool = gBS->AllocatePool;
-        gBS->AllocatePool = HookAllocatePool;
-      }
-      if (mOrigProtPerHandle == NULL) {
-        mOrigProtPerHandle = gBS->ProtocolsPerHandle;
-        gBS->ProtocolsPerHandle = HookProtPerHandle;
-      }
-      if (mOrigOpenProtInfo == NULL) {
-        mOrigOpenProtInfo = gBS->OpenProtocolInformation;
-        gBS->OpenProtocolInformation = HookOpenProtInfo;
-      }
-      if (mOrigConnectCtrl == NULL) {
-        mOrigConnectCtrl = gBS->ConnectController;
-        gBS->ConnectController = HookConnectCtrl;
-      }
-      if (mOrigGetNextVar == NULL) {
-        mOrigGetNextVar = gRT->GetNextVariableName;
-        gRT->GetNextVariableName = HookGetNextVar;
-      }
-      if (mOrigLoadImage == NULL) {
-        mOrigLoadImage = gBS->LoadImage;
-        gBS->LoadImage = HookLoadImage;
-      }
-      if (mOrigStartImage == NULL) {
-        mOrigStartImage = gBS->StartImage;
-        gBS->StartImage = HookStartImage;
-      }
-      if (mOrigRaiseTpl == NULL) {
-        mOrigRaiseTpl = gBS->RaiseTPL;
-        gBS->RaiseTPL = HookRaiseTpl;
-      }
-      if (mOrigSetTimer == NULL) {
-        mOrigSetTimer = gBS->SetTimer;
-        gBS->SetTimer = HookSetTimer;
-      }
-      if (mOrigCloseEvent == NULL) {
-        mOrigCloseEvent = gBS->CloseEvent;
-        gBS->CloseEvent = HookCloseEvent;
-      }
-      if (mOrigSignalEvent == NULL) {
-        mOrigSignalEvent = gBS->SignalEvent;
-        gBS->SignalEvent = HookSignalEvent;
-      }
-      if (mOrigCopyMem == NULL) {
-        mOrigCopyMem = gBS->CopyMem;
-        gBS->CopyMem = HookCopyMem;
-      }
-      if (mOrigSetMem == NULL) {
-        mOrigSetMem = gBS->SetMem;
-        gBS->SetMem = HookSetMem;
       }
       mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
