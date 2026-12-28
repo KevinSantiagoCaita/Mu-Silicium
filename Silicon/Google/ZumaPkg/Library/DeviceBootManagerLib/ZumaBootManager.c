@@ -1146,15 +1146,15 @@ SilentBlockRead (
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
     }
     WriteBootExcStub (P1, (UINT64)(UINTN)ZumaHit1);
-    for (Off = 0; Off < 64; Off += 64) {
+    for (Off = 0; Off < 128; Off += 64) {
       __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish" ::: "memory");
-    for (Off = 0; Off < 64; Off += 64) {
+    for (Off = 0; Off < 128; Off += 64) {
       __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish; isb" ::: "memory");
-    BmBar (12, 0xFFFFFF00U); // YELLOW: armed Stage 4s heap dump at 0x5B3B4
+    BmBar (12, 0xFFFFFF00U); // YELLOW: armed Stage 4u heap dump at 0x5B3B4 (128B flush)
   }
   return St;
 }
