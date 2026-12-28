@@ -26,6 +26,8 @@
 #include <Library/UefiLib.h>
 
 #include <Protocol/BlockIo.h>
+#include <Protocol/Cpu.h>
+#include <Protocol/LoadedImage.h>
 #include <Protocol/SimpleFileSystem.h>
 #include <Protocol/Usb2HostController.h>
 
@@ -586,6 +588,49 @@ STATIC UINTN                   mFpCount              = 0;
 STATIC UINTN                   mApoolCount           = 0;
 STATIC UINTN                   mMiscCount            = 0;
 STATIC UINTN                   mRbCount              = 0;
+
+STATIC UINTN                   mBootAa64Base         = 0;
+STATIC UINTN                   mBootAa64Size         = 0;
+STATIC BOOLEAN                 mHbToggle             = FALSE;
+
+STATIC
+VOID
+EFIAPI
+ZumaSyncExc (
+  IN EFI_EXCEPTION_TYPE  InterruptType,
+  IN EFI_SYSTEM_CONTEXT  SystemContext
+  )
+{
+  EFI_SYSTEM_CONTEXT_AARCH64  *Ctx = SystemContext.SystemContextAArch64;
+  UINT64                      Elr  = (Ctx != NULL) ? Ctx->ELR : 0;
+  UINT64                      Esr  = (Ctx != NULL) ? Ctx->ESR : 0;
+  UINT64                      Far  = (Ctx != NULL) ? Ctx->FAR : 0;
+  UINT64                      Rva  = (Elr >= mBootAa64Base && mBootAa64Base != 0) ? (Elr - mBootAa64Base) : 0;
+
+  BmBar (13, 0xFFFF0000U); // RED: synchronous exception!
+  Print (L"\n[EXC] t=%d ESR=%lx ELR=%lx RVA=%lx\n", (UINT32)InterruptType, Esr, Elr, Rva);
+  Print (L"[EXC] FAR=%lx SP=%lx LR=%lx\n", Far, (Ctx != NULL) ? Ctx->SP : 0, (Ctx != NULL) ? Ctx->LR : 0);
+  if (Ctx != NULL) {
+    Print (L"[EXC] X0=%lx X1=%lx X2=%lx X3=%lx\n", Ctx->X0, Ctx->X1, Ctx->X2, Ctx->X3);
+  }
+  while (TRUE) {
+    __asm__ volatile ("wfi");
+  }
+}
+
+STATIC
+VOID
+EFIAPI
+ZumaHbTimer (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (mInBootAa64) {
+    mHbToggle = !mHbToggle;
+    BmBar (14, mHbToggle ? 0xFF00FF00U : 0xFF0000FFU);
+  }
+}
 
 STATIC
 EFI_STATUS
@@ -1329,6 +1374,24 @@ TryBootWindowsFromFs (
       }
 
       BmBar (4, 0xFF00FFFFU); // CYAN: LoadImage OK
+      {
+        EFI_LOADED_IMAGE_PROTOCOL  *Li = NULL;
+        EFI_CPU_ARCH_PROTOCOL      *Cpu = NULL;
+        EFI_EVENT                  HbEv = NULL;
+        if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Li)) && (Li != NULL)) {
+          mBootAa64Base = (UINTN)Li->ImageBase;
+          mBootAa64Size = (UINTN)Li->ImageSize;
+          Print (L"    [IMG] base=%lx sz=%lx\n", mBootAa64Base, mBootAa64Size);
+        }
+        if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
+          Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, NULL);
+          Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, ZumaSyncExc);
+          Print (L"    [EXC] reg=%r\n", Status);
+        }
+        if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ZumaHbTimer, NULL, &HbEv))) {
+          gBS->SetTimer (HbEv, TimerPeriodic, 10000000); // 1s
+        }
+      }
       Print (L"    [WIN11] LoadImage OK! Starting BOOTAA64.EFI in 3s...\n");
       gBS->Stall (3000000);
       ExitDataSize = 0;
