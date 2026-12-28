@@ -601,7 +601,9 @@ STATIC UINTN                   mBootAa64Base         = 0;
 STATIC UINTN                   mBootAa64Size         = 0;
 STATIC BOOLEAN                 mHbToggle             = FALSE;
 STATIC UINT8                   *mTrapVbar            = NULL;
+#if 0
 STATIC BOOLEAN                 mTrapArmed            = FALSE;
+#endif
 
 STATIC
 VOID
@@ -731,6 +733,7 @@ ResolveMod (
   return Addr;
 }
 
+#if 0
 STATIC
 VOID
 EFIAPI
@@ -785,6 +788,7 @@ WriteTrapStub (
   Code[7] = 0xD503201FU; // nop
   *Lit    = FnAddr;
 }
+#endif
 
 #if 0
 STATIC
