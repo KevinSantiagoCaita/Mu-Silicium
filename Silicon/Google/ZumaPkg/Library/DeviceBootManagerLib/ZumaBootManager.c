@@ -926,9 +926,61 @@ ZumaBootExc (
   }
 }
 
-STATIC VOID EFIAPI ZumaHit1 (VOID) { BmBar (13, 0xFFFF00FFU); BmDrawHex64 (12, 0x00000000001A3F68ULL, 0xFFFF00FFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+STATIC
+VOID
+EFIAPI
+ZumaHit1 (
+  VOID
+  )
+{
+  UINT64  Base    = mBootAa64Base;
+  UINT64  Glob5d8 = *(volatile UINT64 *)(UINTN)(Base + 0x28A5D8U);
+  UINT32  HeapIni = *(volatile UINT32 *)(UINTN)(Base + 0x28AA98U);
+  UINT64  Buckets = *(volatile UINT64 *)(UINTN)(Base + 0x28AAA0U);
+  UINT64  MaxWalk = 0;
+  UINT64  BadBkt  = 0xFFFFFFFFULL;
+  UINT64  BadNode = 0x00000000CAFEBABEULL;
+  UINT32  B;
+
+  if (Buckets != 0) {
+    for (B = 0; B < 7; B++) {
+      UINT64  Cur  = *(volatile UINT64 *)(UINTN)(Buckets + (B * 8U));
+      UINT64  Walk = 0;
+      UINT64  Head = Cur;
+      while ((Cur != 0) && (Walk < 1000)) {
+        UINT64  Next = *(volatile UINT64 *)(UINTN)(Cur + 0x10U);
+        Cur = Next & ~7ULL;
+        Walk++;
+        if (Walk >= 1000) {
+          BadBkt  = B;
+          BadNode = Head;
+        }
+      }
+      if (Walk > MaxWalk) {
+        MaxWalk = Walk;
+        if (BadBkt == 0xFFFFFFFFULL) {
+          BadNode = Head;
+        }
+      }
+    }
+  }
+
+  BmBar (13, 0xFFFF00FFU);
+  BmDrawHex64 (12, Glob5d8, 0xFFFF00FFU); // MAGENTA: *(base+0x28A5D8)
+  BmDrawHex64 (13, HeapIni, 0xFF00FF00U); // GREEN:   *(base+0x28AA98)
+  BmDrawHex64 (14, Buckets, 0xFFFFFF00U); // YELLOW:  *(base+0x28AAA0)
+  BmDrawHex64 (15, MaxWalk, 0xFF00FFFFU); // CYAN:    max walk (1000 = cycle!)
+  BmDrawHex64 (16, BadBkt,  0xFFFF8000U); // ORANGE:  cycle bucket or 0xFFFFFFFF
+  BmDrawHex64 (17, BadNode, 0xFFFFFFFFU); // WHITE:   node head or 0xCAFEBABE
+  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
+  while (TRUE) {
+    __asm__ volatile ("wfi");
+  }
+}
+#if 0
 STATIC VOID EFIAPI ZumaHit2 (VOID) { BmBar (13, 0xFFFF0000U); BmDrawHex64 (12, 0x00000000001A4208ULL, 0xFFFF0000U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
 STATIC VOID EFIAPI ZumaHit3 (VOID) { BmBar (13, 0xFF00FFFFU); BmDrawHex64 (12, 0x00000000001A9908ULL, 0xFF00FFFFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+#endif
 
 #if 0
 STATIC
@@ -1074,31 +1126,21 @@ SilentBlockRead (
   }
   if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
     EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
-    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x1A3F68U);
-    UINT8                  *P2  = (UINT8 *)(UINTN)(mBootAa64Base + 0x1A4208U);
-    UINT8                  *P3  = (UINT8 *)(UINTN)(mBootAa64Base + 0x1A9908U);
+    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x05B3B4U);
     UINTN                  Off;
     if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
-      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P2 & ~0xFFFULL, 4096, 0);
-      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P3 & ~0xFFFULL, 4096, 0);
     }
     WriteBootExcStub (P1, (UINT64)(UINTN)ZumaHit1);
-    WriteBootExcStub (P2, (UINT64)(UINTN)ZumaHit2);
-    WriteBootExcStub (P3, (UINT64)(UINTN)ZumaHit3);
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
-      __asm__ volatile ("dc cvau, %0" :: "r" (P2 + Off) : "memory");
-      __asm__ volatile ("dc cvau, %0" :: "r" (P3 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish" ::: "memory");
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
-      __asm__ volatile ("ic ivau, %0" :: "r" (P2 + Off) : "memory");
-      __asm__ volatile ("ic ivau, %0" :: "r" (P3 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish; isb" ::: "memory");
-    BmBar (12, 0xFFFFFF00U); // YELLOW: armed Stage 4r heap probes
+    BmBar (12, 0xFFFFFF00U); // YELLOW: armed Stage 4s heap dump at 0x5B3B4
   }
   return St;
 }
