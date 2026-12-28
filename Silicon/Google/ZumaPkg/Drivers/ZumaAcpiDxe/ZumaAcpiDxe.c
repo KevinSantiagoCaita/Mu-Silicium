@@ -142,8 +142,11 @@ InstallFadt (
   Fadt.PreferredPmProfile = EFI_ACPI_6_5_PM_PROFILE_MOBILE;
   Fadt.Flags           = EFI_ACPI_6_5_HW_REDUCED_ACPI |
                          EFI_ACPI_6_5_LOW_POWER_S0_IDLE_CAPABLE;
-  // Verified from shiba_live.dtb: /psci compatible="arm,psci-1.0", method="smc"
-  Fadt.ArmBootArch     = EFI_ACPI_6_5_ARM_PSCI_COMPLIANT;
+  // Stage 5a: Disable PSCI_COMPLIANT in FADT.ArmBootArch for now — bootaa64.efi
+  // (0x1004E070 -> 0x10194718 -> 0x1003132C) executes `smc #0` (PSCI_VERSION /
+  // PSCI_MEM_PROTECT 0x84000013) which hangs in Tensor G3 EL3. With 0, it
+  // returns STATUS_NOT_SUPPORTED cleanly and skips smc #0.
+  Fadt.ArmBootArch     = 0;
 
   return AcpiTable->InstallAcpiTable (AcpiTable, &Fadt, sizeof (Fadt), &TableKey);
 }
