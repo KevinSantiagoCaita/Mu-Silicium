@@ -605,6 +605,69 @@ STATIC BOOLEAN                 mTrapArmed            = FALSE;
 
 STATIC
 VOID
+BmDrawHex64 (
+  IN UINT32  Row,
+  IN UINT64  Val,
+  IN UINT32  Color
+  )
+{
+  // 4x5 bitmap font for 0..F (each nibble is a 4-bit row, top to bottom)
+  STATIC CONST UINT8  Font[16][5] = {
+    { 0xE, 0xA, 0xA, 0xA, 0xE }, // 0
+    { 0x4, 0xC, 0x4, 0x4, 0xE }, // 1
+    { 0xE, 0x2, 0xE, 0x8, 0xE }, // 2
+    { 0xE, 0x2, 0x6, 0x2, 0xE }, // 3
+    { 0xA, 0xA, 0xE, 0x2, 0x2 }, // 4
+    { 0xE, 0x8, 0xE, 0x2, 0xE }, // 5
+    { 0xE, 0x8, 0xE, 0xA, 0xE }, // 6
+    { 0xE, 0x2, 0x2, 0x4, 0x4 }, // 7
+    { 0xE, 0xA, 0xE, 0xA, 0xE }, // 8
+    { 0xE, 0xA, 0xE, 0x2, 0xE }, // 9
+    { 0x4, 0xA, 0xE, 0xA, 0xA }, // A
+    { 0xC, 0xA, 0xC, 0xA, 0xC }, // B
+    { 0xE, 0x8, 0x8, 0x8, 0xE }, // C
+    { 0xC, 0xA, 0xA, 0xA, 0xC }, // D
+    { 0xE, 0x8, 0xE, 0x8, 0xE }, // E
+    { 0xE, 0x8, 0xE, 0x8, 0x8 }  // F
+  };
+  volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+  UINT32           Y0  = Row * 56U;
+  UINT32           Scale = 8U;
+  UINT32           i, ry, rx, sy, sx;
+
+  for (ry = 0; ry < 5U * Scale + 8U; ry++) {
+    UINT32  Y = Y0 + ry;
+    if (Y >= 2400U) { break; }
+    for (rx = 0; rx < 1080U; rx++) {
+      Fb[Y * 1080U + rx] = 0xFF000000U;
+    }
+  }
+  for (i = 0; i < 16U; i++) {
+    UINT32  Nib = (UINT32)((Val >> ((15U - i) * 4U)) & 0xFU);
+    UINT32  X0  = 40U + i * 5U * Scale;
+    for (ry = 0; ry < 5U; ry++) {
+      UINT8  Bits = Font[Nib][ry];
+      for (rx = 0; rx < 4U; rx++) {
+        if ((Bits & (1U << (3U - rx))) != 0) {
+          for (sy = 0; sy < Scale; sy++) {
+            UINT32  Y = Y0 + 4U + ry * Scale + sy;
+            if (Y >= 2400U) { continue; }
+            for (sx = 0; sx < Scale; sx++) {
+              UINT32  X = X0 + rx * Scale + sx;
+              if (X < 1080U) {
+                Fb[Y * 1080U + X] = Color;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
+STATIC
+VOID
 EFIAPI
 ZumaDumpStuck (
   IN UINT64  Elr,
@@ -616,10 +679,15 @@ ZumaDumpStuck (
   volatile UINT32   *Ins = (volatile UINT32 *)(UINTN)(Elr & ~3ULL);
 
   BmBar (13, 0xFFFF00FFU); // MAGENTA: trapped stuck PC!
-  Print (L"\n[STUCK] ELR=%lx RVA=%lx LR=%lx SPSR=%lx\n", Elr, Rva, Lr, Spsr);
+  BmDrawHex64 (12, Elr,  0xFFFFFFFFU); // Row 12: WHITE  = ELR_EL2
+  BmDrawHex64 (13, Rva,  0xFF00FF00U); // Row 13: GREEN  = RVA (ELR - ImageBase)
+  BmDrawHex64 (14, Lr,   0xFFFFFF00U); // Row 14: YELLOW = LR
+  BmDrawHex64 (15, Spsr, 0xFF00FFFFU); // Row 15: CYAN   = SPSR_EL2
   if ((Elr >= 0x80000000ULL) && (Elr < 0x100000000ULL)) {
-    Print (L"[INS] %08x %08x %08x %08x\n", Ins[0], Ins[1], Ins[2], Ins[3]);
-    Print (L"[PRV] %08x %08x %08x %08x\n", Ins[-4], Ins[-3], Ins[-2], Ins[-1]);
+    UINT64  Op01 = ((UINT64)Ins[1] << 32) | Ins[0];
+    UINT64  Op23 = ((UINT64)Ins[3] << 32) | Ins[2];
+    BmDrawHex64 (16, Op01, 0xFFFF8000U); // Row 16: ORANGE = ins[1]:ins[0]
+    BmDrawHex64 (17, Op23, 0xFFFF8000U); // Row 17: ORANGE = ins[3]:ins[2]
   }
   while (TRUE) {
     __asm__ volatile ("wfi");
