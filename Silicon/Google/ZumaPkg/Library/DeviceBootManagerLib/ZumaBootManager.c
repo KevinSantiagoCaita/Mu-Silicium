@@ -899,6 +899,56 @@ HookSetMem (
 STATIC
 VOID
 EFIAPI
+ZumaBootExc (
+  IN UINT64  Esr,
+  IN UINT64  Elr,
+  IN UINT64  Far,
+  IN UINT64  Lr
+  )
+{
+  UINT64  Rva = (Elr >= mBootAa64Base && Elr < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
+                  ? (Elr - mBootAa64Base)
+                  : Elr;
+  UINT64  LrRva = (Lr >= mBootAa64Base && Lr < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
+                    ? (Lr - mBootAa64Base)
+                    : Lr;
+
+  BmBar (13, 0xFFFF00FFU); // MAGENTA: trapped bootaa64.efi own VBAR_EL2!
+  BmDrawHex64 (12, Esr,   0xFFFFFFFFU); // Row 12: WHITE   = ESR_EL2
+  BmDrawHex64 (13, Rva,   0xFF00FF00U); // Row 13: GREEN   = ELR RVA in bootaa64.efi
+  BmDrawHex64 (14, Far,   0xFFFFFF00U); // Row 14: YELLOW  = FAR_EL2
+  BmDrawHex64 (15, LrRva, 0xFF00FFFFU); // Row 15: CYAN    = LR RVA
+  BmDrawHex64 (16, Elr,   0xFFFF8000U); // Row 16: ORANGE  = raw ELR_EL2
+  BmDrawHex64 (17, 0xB0070000B0070000ULL, 0xFFFF00FFU);
+  while (TRUE) {
+    __asm__ volatile ("wfi");
+  }
+}
+
+STATIC
+VOID
+WriteBootExcStub (
+  IN UINT8   *Slot,
+  IN UINT64  FnAddr
+  )
+{
+  volatile UINT32  *Code = (volatile UINT32 *)Slot;
+  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 32);
+
+  Code[0] = 0xD53C5200U; // mrs x0, esr_el2
+  Code[1] = 0xD53C4021U; // mrs x1, elr_el2
+  Code[2] = 0xD53C6002U; // mrs x2, far_el2
+  Code[3] = 0xAA1E03E3U; // mov x3, x30
+  Code[4] = 0x58000084U; // ldr x4, [pc, #16] -> Slot+32
+  Code[5] = 0xD63F0080U; // blr x4
+  Code[6] = 0x14000000U; // b .
+  Code[7] = 0xD503201FU; // nop
+  *Lit    = FnAddr;
+}
+
+STATIC
+VOID
+EFIAPI
 ZumaSyncExc (
   IN EFI_EXCEPTION_TYPE  InterruptType,
   IN EFI_SYSTEM_CONTEXT  SystemContext
@@ -1749,6 +1799,27 @@ TryBootWindowsFromFs (
           Print (L"    [IMG] base=%lx sz=%lx\n", mBootAa64Base, mBootAa64Size);
         }
         RecordLoadedModules ();
+        if ((mBootAa64Base != 0) && (mBootAa64Size > 0x30800)) {
+          UINT8  *BootVbar = (UINT8 *)(UINTN)(mBootAa64Base + 0x30000);
+          UINTN  Off;
+          if (Cpu != NULL) {
+            Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)BootVbar, 4096, 0);
+          }
+          for (Off = 0; Off < 0x800; Off += 0x80) {
+            UINT32  Ins0 = *(volatile UINT32 *)(BootVbar + Off);
+            if ((Ins0 == 0x14000000U) || (Off == 0x200)) {
+              WriteBootExcStub (BootVbar + Off, (UINT64)(UINTN)ZumaBootExc);
+            }
+          }
+          for (Off = 0; Off < 0x800; Off += 64) {
+            __asm__ volatile ("dc cvau, %0" :: "r" (BootVbar + Off) : "memory");
+          }
+          __asm__ volatile ("dsb ish" ::: "memory");
+          for (Off = 0; Off < 0x800; Off += 64) {
+            __asm__ volatile ("ic ivau, %0" :: "r" (BootVbar + Off) : "memory");
+          }
+          __asm__ volatile ("dsb ish; isb" ::: "memory");
+        }
         if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, NULL);
           Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, ZumaSyncExc);
