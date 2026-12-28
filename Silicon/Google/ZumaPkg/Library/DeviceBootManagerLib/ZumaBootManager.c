@@ -672,23 +672,32 @@ EFIAPI
 ZumaDumpStuck (
   IN UINT64  Elr,
   IN UINT64  Spsr,
-  IN UINT64  Lr
+  IN UINT64  Lr,
+  IN UINT64  FpIn
   )
 {
-  UINT64            Rva = (Elr >= mBootAa64Base && mBootAa64Base != 0) ? (Elr - mBootAa64Base) : 0;
-  volatile UINT32   *Ins = (volatile UINT32 *)(UINTN)(Elr & ~3ULL);
+  UINT64  *Fp = (UINT64 *)(UINTN)FpIn;
+  UINT64  C[4] = { 0, 0, 0, 0 };
+  UINTN   i;
+
+  for (i = 0; i < 4 && Fp != NULL && ((UINTN)Fp >= 0x80000000ULL) && ((UINTN)Fp < 0x100000000ULL); i++) {
+    UINT64  Ret = Fp[1];
+    C[i] = (Ret >= mBootAa64Base && Ret < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
+             ? (Ret - mBootAa64Base)
+             : Ret;
+    if ((UINT64)Fp[0] <= (UINT64)(UINTN)Fp) {
+      break;
+    }
+    Fp = (UINT64 *)(UINTN)Fp[0];
+  }
 
   BmBar (13, 0xFFFF00FFU); // MAGENTA: trapped stuck PC!
-  BmDrawHex64 (12, Elr,  0xFFFFFFFFU); // Row 12: WHITE  = ELR_EL2
-  BmDrawHex64 (13, Rva,  0xFF00FF00U); // Row 13: GREEN  = RVA (ELR - ImageBase)
-  BmDrawHex64 (14, Lr,   0xFFFFFF00U); // Row 14: YELLOW = LR
-  BmDrawHex64 (15, Spsr, 0xFF00FFFFU); // Row 15: CYAN   = SPSR_EL2
-  if ((Elr >= 0x80000000ULL) && (Elr < 0x100000000ULL)) {
-    UINT64  Op01 = ((UINT64)Ins[1] << 32) | Ins[0];
-    UINT64  Op23 = ((UINT64)Ins[3] << 32) | Ins[2];
-    BmDrawHex64 (16, Op01, 0xFFFF8000U); // Row 16: ORANGE = ins[1]:ins[0]
-    BmDrawHex64 (17, Op23, 0xFFFF8000U); // Row 17: ORANGE = ins[3]:ins[2]
-  }
+  BmDrawHex64 (12, Elr,  0xFFFFFFFFU); // Row 12: WHITE   = ELR_EL2
+  BmDrawHex64 (13, Lr,   0xFF00FF00U); // Row 13: GREEN   = LR
+  BmDrawHex64 (14, C[0], 0xFFFFFF00U); // Row 14: YELLOW  = caller 0
+  BmDrawHex64 (15, C[1], 0xFF00FFFFU); // Row 15: CYAN    = caller 1
+  BmDrawHex64 (16, C[2], 0xFFFF8000U); // Row 16: ORANGE  = caller 2
+  BmDrawHex64 (17, C[3], 0xFFFF00FFU); // Row 17: MAGENTA = caller 3
   while (TRUE) {
     __asm__ volatile ("wfi");
   }
@@ -702,14 +711,16 @@ WriteTrapStub (
   )
 {
   volatile UINT32  *Code = (volatile UINT32 *)Slot;
-  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 24);
+  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 32);
 
   Code[0] = 0xD53C4020U; // mrs x0, elr_el2
   Code[1] = 0xD53C4001U; // mrs x1, spsr_el2
   Code[2] = 0xAA1E03E2U; // mov x2, x30
-  Code[3] = 0x58000063U; // ldr x3, [pc, #12]
-  Code[4] = 0xD63F0060U; // blr x3
-  Code[5] = 0x14000000U; // b .
+  Code[3] = 0xAA1D03E3U; // mov x3, x29
+  Code[4] = 0x58000084U; // ldr x4, [pc, #16] -> Slot+32
+  Code[5] = 0xD63F0080U; // blr x4
+  Code[6] = 0x14000000U; // b .
+  Code[7] = 0xD503201FU; // nop
   *Lit    = FnAddr;
 }
 
