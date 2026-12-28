@@ -896,6 +896,7 @@ HookSetMem (
 }
 #endif
 
+#if 0
 STATIC
 VOID
 EFIAPI
@@ -926,7 +927,6 @@ ZumaBootExc (
   }
 }
 
-#if 0
 STATIC VOID EFIAPI ZumaHit1 (VOID) { BmBar (13, 0xFFFF00FFU); BmDrawHex64 (12, 0x000000000005B2B4ULL, 0xFFFF00FFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
 STATIC VOID EFIAPI ZumaHit2 (VOID) { BmBar (13, 0xFFFF0000U); BmDrawHex64 (12, 0x00000000001A4208ULL, 0xFFFF0000U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
 STATIC VOID EFIAPI ZumaHit3 (VOID) { BmBar (13, 0xFF00FFFFU); BmDrawHex64 (12, 0x00000000001A9908ULL, 0xFF00FFFFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
@@ -994,7 +994,6 @@ WriteBootExcStubSp (
   Code[7] = 0xD503201FU; // nop
   *Lit    = FnAddr;
 }
-#endif
 
 STATIC
 VOID
@@ -1016,6 +1015,7 @@ WriteBootExcStub (
   Code[7] = 0xD503201FU; // nop
   *Lit    = FnAddr;
 }
+#endif
 
 STATIC
 VOID
@@ -1873,6 +1873,7 @@ TryBootWindowsFromFs (
           Print (L"    [IMG] base=%lx sz=%lx\n", mBootAa64Base, mBootAa64Size);
         }
         RecordLoadedModules ();
+#if 0
         if ((mBootAa64Base != 0) && (mBootAa64Size > 0x32000)) {
           UINT8  *BootVbar  = (UINT8 *)(UINTN)(mBootAa64Base + 0x30000);
           UINT8  *BootVbar2 = (UINT8 *)(UINTN)(mBootAa64Base + 0x31800);
@@ -1896,6 +1897,7 @@ TryBootWindowsFromFs (
           }
           __asm__ volatile ("dsb ish; isb" ::: "memory");
         }
+#endif
         if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, NULL);
           Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, ZumaSyncExc);
