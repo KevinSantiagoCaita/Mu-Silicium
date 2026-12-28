@@ -969,9 +969,27 @@ HookBlockRead (
     St = mOrigBlockRead (This, MediaId, Lba, BufferSize, Buffer);
     Print (L"%r\n", St);
     if ((mRbCount == 4) && !EFI_ERROR (St) && (Buffer != NULL) && (BufferSize >= 16)) {
-      UINT8  *B = (UINT8 *)Buffer;
+      UINT8    *B = (UINT8 *)Buffer;
+      UINT64   Daif, Vbar;
+      UINT64   *Fp;
+      UINTN    f;
+      __asm__ volatile ("mrs %0, daif" : "=r" (Daif));
+      __asm__ volatile ("mrs %0, vbar_el2" : "=r" (Vbar));
+      __asm__ volatile ("mov %0, x29" : "=r" (Fp));
       Print (L"[RB4B] %02x%02x%02x%02x %02x%02x%02x%02x\n",
              B[0], B[1], B[2], B[3], B[4], B[5], B[6], B[7]);
+      Print (L"[RB4S] DAIF=%lx VBAR=%lx\n", Daif, Vbar);
+      Print (L"[RB4F]");
+      for (f = 0; f < 6 && Fp != NULL && ((UINTN)Fp >= 0x80000000ULL) && ((UINTN)Fp < 0x100000000ULL); f++) {
+        UINT64  Lr = Fp[1];
+        UINT64  Rva = (Lr >= mBootAa64Base && mBootAa64Base != 0) ? (Lr - mBootAa64Base) : Lr;
+        Print (L" %lx", Rva);
+        if ((UINT64)Fp[0] <= (UINT64)(UINTN)Fp) {
+          break;
+        }
+        Fp = (UINT64 *)(UINTN)Fp[0];
+      }
+      Print (L"\n");
     }
     mInOwnPrint = FALSE;
     return St;
