@@ -544,9 +544,8 @@ DumpXhciState (
   }
 }
 
-STATIC EFI_EXIT_BOOT_SERVICES      mOrigExitBootServices     = NULL;
-STATIC EFI_SET_VIRTUAL_ADDRESS_MAP mOrigSetVirtualAddressMap = NULL;
-STATIC EFI_GET_VARIABLE            mOrigGetVariable          = NULL;
+STATIC EFI_EXIT_BOOT_SERVICES  mOrigExitBootServices = NULL;
+STATIC EFI_GET_VARIABLE        mOrigGetVariable      = NULL;
 STATIC EFI_TEXT_CLEAR_SCREEN   mOrigClearScreen      = NULL;
 STATIC EFI_TEXT_STRING         mOrigOutputString     = NULL;
 STATIC EFI_RESET_SYSTEM        mOrigResetSystem      = NULL;
@@ -1133,32 +1132,18 @@ HookExitBootServices (
 
   if (mInBootAa64) {
     BmBar (7, 0xFFFFFF00U); // YELLOW: ExitBootServices called!
+    if (mOrigGetVariable != NULL) {
+      gRT->GetVariable = mOrigGetVariable;
+    }
+    if (mOrigResetSystem != NULL) {
+      gRT->ResetSystem = mOrigResetSystem;
+    }
+    gRT->Hdr.CRC32 = 0;
+    gBS->CalculateCrc32 (gRT, gRT->Hdr.HeaderSize, &gRT->Hdr.CRC32);
   }
   St = mOrigExitBootServices (ImageHandle, MapKey);
   if (mInBootAa64) {
     BmBar (8, EFI_ERROR (St) ? 0xFFFF0000U : 0xFF00FF00U); // GREEN=OK, RED=err
-  }
-  return St;
-}
-
-STATIC
-EFI_STATUS
-EFIAPI
-HookSetVirtualAddressMap (
-  IN UINTN                  MemoryMapSize,
-  IN UINTN                  DescriptorSize,
-  IN UINT32                 DescriptorVersion,
-  IN EFI_MEMORY_DESCRIPTOR  *VirtualMap
-  )
-{
-  EFI_STATUS  St;
-
-  if (mInBootAa64) {
-    BmBar (9, 0xFF00FFFFU); // CYAN: SetVirtualAddressMap entered
-  }
-  St = mOrigSetVirtualAddressMap (MemoryMapSize, DescriptorSize, DescriptorVersion, VirtualMap);
-  if (mInBootAa64) {
-    BmBar (10, EFI_ERROR (St) ? 0xFFFF0000U : 0xFFFFFFFFU); // WHITE=OK, RED=err
   }
   return St;
 }
@@ -1954,10 +1939,6 @@ TryBootWindowsFromFs (
         mOrigExitBootServices = gBS->ExitBootServices;
         gBS->ExitBootServices = HookExitBootServices;
       }
-      if (mOrigSetVirtualAddressMap == NULL) {
-        mOrigSetVirtualAddressMap = gRT->SetVirtualAddressMap;
-        gRT->SetVirtualAddressMap = HookSetVirtualAddressMap;
-      }
       if (mOrigGetVariable == NULL) {
         mOrigGetVariable = gRT->GetVariable;
         gRT->GetVariable = HookGetVariable;
@@ -1974,6 +1955,8 @@ TryBootWindowsFromFs (
         mOrigResetSystem = gRT->ResetSystem;
         gRT->ResetSystem = HookResetSystem;
       }
+      gRT->Hdr.CRC32 = 0;
+      gBS->CalculateCrc32 (gRT, gRT->Hdr.HeaderSize, &gRT->Hdr.CRC32);
       if (mSilentOrigOpenProt == NULL) {
         mSilentOrigOpenProt = gBS->OpenProtocol;
         gBS->OpenProtocol   = SilentOpenProtocol;
