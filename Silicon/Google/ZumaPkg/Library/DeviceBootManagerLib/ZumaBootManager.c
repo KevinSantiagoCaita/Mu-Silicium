@@ -1806,10 +1806,7 @@ TryBootWindowsFromFs (
             Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)BootVbar, 4096, 0);
           }
           for (Off = 0; Off < 0x800; Off += 0x80) {
-            UINT32  Ins0 = *(volatile UINT32 *)(BootVbar + Off);
-            if ((Ins0 == 0x14000000U) || (Off == 0x200)) {
-              WriteBootExcStub (BootVbar + Off, (UINT64)(UINTN)ZumaBootExc);
-            }
+            WriteBootExcStub (BootVbar + Off, (UINT64)(UINTN)ZumaBootExc);
           }
           for (Off = 0; Off < 0x800; Off += 64) {
             __asm__ volatile ("dc cvau, %0" :: "r" (BootVbar + Off) : "memory");
