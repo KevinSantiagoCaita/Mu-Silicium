@@ -928,6 +928,47 @@ ZumaBootExc (
 
 STATIC
 VOID
+EFIAPI
+ZumaBootExc4 (
+  IN UINT64  FpIn,
+  IN UINT64  Elr,
+  IN UINT64  Unused,
+  IN UINT64  Lr
+  )
+{
+  UINT64  *Fp = (UINT64 *)(UINTN)FpIn;
+  UINT64  C[4] = { 0, 0, 0, 0 };
+  UINTN   i;
+
+  for (i = 0; i < 4 && Fp != NULL && ((UINTN)Fp >= 0x80000000ULL) && ((UINTN)Fp < 0x100000000ULL); i++) {
+    UINT64  Ret = Fp[1];
+    C[i] = (Ret >= mBootAa64Base && Ret < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
+             ? (Ret - mBootAa64Base)
+             : Ret;
+    if ((UINT64)Fp[0] <= (UINT64)(UINTN)Fp) {
+      break;
+    }
+    Fp = (UINT64 *)(UINTN)Fp[0];
+  }
+  Lr = (Lr >= mBootAa64Base && Lr < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
+         ? (Lr - mBootAa64Base)
+         : Lr;
+
+  BmBar (13, 0xFFFF00FFU);
+  BmDrawHex64 (12, Lr,   0xFFFFFFFFU); // Row 12: WHITE   = direct caller RVA
+  BmDrawHex64 (13, C[0], 0xFF00FF00U); // Row 13: GREEN   = caller +1
+  BmDrawHex64 (14, C[1], 0xFFFFFF00U); // Row 14: YELLOW  = caller +2
+  BmDrawHex64 (15, C[2], 0xFF00FFFFU); // Row 15: CYAN    = caller +3
+  BmDrawHex64 (16, C[3], 0xFFFF8000U); // Row 16: ORANGE  = caller +4
+  BmDrawHex64 (17, 0xB0070004B0070004ULL, 0xFFFF00FFU);
+  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
+  while (TRUE) {
+    __asm__ volatile ("wfi");
+  }
+}
+
+STATIC
+VOID
 WriteBootExcStubSp (
   IN UINT8   *Slot,
   IN UINT64  FnAddr
@@ -936,10 +977,10 @@ WriteBootExcStubSp (
   volatile UINT32  *Code = (volatile UINT32 *)Slot;
   volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 32);
 
-  Code[0] = 0xA8C27BFDU; // ldp x29, x30, [sp], #0x20 (pop caller LR!)
-  Code[1] = 0xD53C4021U; // mrs x1, elr_el2
-  Code[2] = 0xF9400BE0U; // ldr x0, [sp, #0x10] (saved x21)
-  Code[3] = 0xAA1E03E3U; // mov x3, x30 (caller LR!)
+  Code[0] = 0xA8C17BFDU; // ldp x29, x30, [sp], #0x10 (pop caller FP & LR at 0x22F1A8!)
+  Code[1] = 0xAA1D03E0U; // mov x0, x29 (caller FP)
+  Code[2] = 0xD53C4021U; // mrs x1, elr_el2
+  Code[3] = 0xAA1E03E3U; // mov x3, x30 (caller LR)
   Code[4] = 0x58000084U; // ldr x4, [pc, #16] -> Slot+32
   Code[5] = 0xD63F0080U; // blr x4
   Code[6] = 0x14000000U; // b .
@@ -1027,12 +1068,12 @@ SilentBlockRead (
   }
   if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
     EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
-    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x22F634U);
+    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x22F1A8U);
     UINTN                  Off;
     if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
     }
-    WriteBootExcStubSp (P1, (UINT64)(UINTN)ZumaBootExc);
+    WriteBootExcStubSp (P1, (UINT64)(UINTN)ZumaBootExc4);
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
     }
