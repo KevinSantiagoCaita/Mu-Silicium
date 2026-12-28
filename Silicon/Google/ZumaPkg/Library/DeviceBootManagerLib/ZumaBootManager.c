@@ -935,26 +935,13 @@ SilentBlockRead (
   EFI_STATUS  St;
 
   mSilentRbCount++;
+  BmDrawHex64 (15, mSilentRbCount, 0xFF00FF00U); // GREEN: ReadBlocks count
+  BmDrawHex64 (16, Lba,            0xFFFFFF00U); // YELLOW: last LBA
   St = mSilentOrigRead (This, MediaId, Lba, BufferSize, Buffer);
-  if (mInBootAa64 && (mSilentRbCount == 4) && (mTrapVbar != NULL) && !mTrapArmed) {
-    UINT64  CurVbar;
-    UINTN   Off;
-    BmBar (12, 0xFF00FFFFU); // CYAN: arming VBAR trap 50ms after RB4!
-    mTrapArmed = TRUE;
-    __asm__ volatile ("mrs %0, vbar_el2" : "=r" (CurVbar));
-    CopyMem (mTrapVbar, (VOID *)(UINTN)CurVbar, 2048);
-    WriteTrapStub (mTrapVbar + 0x080, (UINT64)(UINTN)ZumaDumpStuck);
-    WriteTrapStub (mTrapVbar + 0x280, (UINT64)(UINTN)ZumaDumpStuck);
-    WriteTrapStub (mTrapVbar + 0x480, (UINT64)(UINTN)ZumaDumpStuck);
-    for (Off = 0; Off < 2048; Off += 64) {
-      __asm__ volatile ("dc cvau, %0" :: "r" (mTrapVbar + Off) : "memory");
-    }
-    __asm__ volatile ("dsb ish" ::: "memory");
-    for (Off = 0; Off < 2048; Off += 64) {
-      __asm__ volatile ("ic ivau, %0" :: "r" (mTrapVbar + Off) : "memory");
-    }
-    __asm__ volatile ("dsb ish; isb" ::: "memory");
-    __asm__ volatile ("msr vbar_el2, %0; isb" :: "r" (mTrapVbar) : "memory");
+  if (EFI_ERROR (St)) {
+    BmDrawHex64 (17, (UINT64)St, 0xFFFF0000U); // RED: ReadBlocks error!
+  } else {
+    BmDrawHex64 (17, BufferSize, 0xFF00FFFFU); // CYAN: last BufferSize
   }
   return St;
 }
@@ -973,11 +960,14 @@ SilentOpenProtocol (
 {
   EFI_STATUS  St = mSilentOrigOpenProt (Handle, Protocol, Interface, AgentHandle, ControllerHandle, Attributes);
 
-  if (mInBootAa64 && !EFI_ERROR (St) && (Interface != NULL) && (*Interface != NULL) &&
-      CompareGuid (Protocol, &gEfiBlockIoProtocolGuid) && (mSilentOrigRead == NULL)) {
-    mSilentBlk      = (EFI_BLOCK_IO_PROTOCOL *)(*Interface);
-    mSilentOrigRead = mSilentBlk->ReadBlocks;
-    mSilentBlk->ReadBlocks = SilentBlockRead;
+  if (mInBootAa64 && (Protocol != NULL)) {
+    BmDrawHex64 (14, ((UINT64)Protocol->Data1 << 32) | (St & 0xFFFFFFFFULL), 0xFFFF8000U);
+    if (!EFI_ERROR (St) && (Interface != NULL) && (*Interface != NULL) &&
+        CompareGuid (Protocol, &gEfiBlockIoProtocolGuid) && (mSilentOrigRead == NULL)) {
+      mSilentBlk      = (EFI_BLOCK_IO_PROTOCOL *)(*Interface);
+      mSilentOrigRead = mSilentBlk->ReadBlocks;
+      mSilentBlk->ReadBlocks = SilentBlockRead;
+    }
   }
   return St;
 }
