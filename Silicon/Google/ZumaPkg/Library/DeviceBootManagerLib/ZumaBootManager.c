@@ -1004,6 +1004,24 @@ SilentBlockRead (
   } else {
     BmDrawHex64 (17, BufferSize, 0xFF00FFFFU); // CYAN: last BufferSize
   }
+  if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
+    EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
+    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x22F634U);
+    UINTN                  Off;
+    if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
+      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
+    }
+    WriteBootExcStub (P1, (UINT64)(UINTN)ZumaBootExc);
+    for (Off = 0; Off < 64; Off += 64) {
+      __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
+    }
+    __asm__ volatile ("dsb ish" ::: "memory");
+    for (Off = 0; Off < 64; Off += 64) {
+      __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
+    }
+    __asm__ volatile ("dsb ish; isb" ::: "memory");
+    BmBar (12, 0xFFFFFF00U); // YELLOW: armed exit probe at 0x22F634
+  }
   return St;
 }
 
