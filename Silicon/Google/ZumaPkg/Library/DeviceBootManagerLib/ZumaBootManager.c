@@ -600,7 +600,6 @@ STATIC UINTN                   mT3Count              = 0;
 STATIC UINTN                   mBootAa64Base         = 0;
 STATIC UINTN                   mBootAa64Size         = 0;
 STATIC BOOLEAN                 mHbToggle             = FALSE;
-STATIC UINTN                   mAfterRb4Ticks        = 0;
 STATIC UINT8                   *mTrapVbar            = NULL;
 STATIC BOOLEAN                 mTrapArmed            = FALSE;
 
@@ -916,6 +915,73 @@ ZumaSyncExc (
   }
 }
 
+STATIC EFI_OPEN_PROTOCOL  mSilentOrigOpenProt = NULL;
+STATIC EFI_BLOCK_READ     mSilentOrigRead     = NULL;
+STATIC EFI_BLOCK_IO_PROTOCOL *mSilentBlk      = NULL;
+STATIC EFI_EVENT          mHbEv               = NULL;
+STATIC UINTN              mSilentRbCount      = 0;
+
+STATIC
+EFI_STATUS
+EFIAPI
+SilentBlockRead (
+  IN  EFI_BLOCK_IO_PROTOCOL  *This,
+  IN  UINT32                 MediaId,
+  IN  EFI_LBA                Lba,
+  IN  UINTN                  BufferSize,
+  OUT VOID                   *Buffer
+  )
+{
+  EFI_STATUS  St;
+
+  mSilentRbCount++;
+  St = mSilentOrigRead (This, MediaId, Lba, BufferSize, Buffer);
+  if (mInBootAa64 && (mSilentRbCount == 4) && (mTrapVbar != NULL) && !mTrapArmed) {
+    UINT64  CurVbar;
+    UINTN   Off;
+    BmBar (12, 0xFF00FFFFU); // CYAN: arming VBAR trap 50ms after RB4!
+    mTrapArmed = TRUE;
+    __asm__ volatile ("mrs %0, vbar_el2" : "=r" (CurVbar));
+    CopyMem (mTrapVbar, (VOID *)(UINTN)CurVbar, 2048);
+    WriteTrapStub (mTrapVbar + 0x080, (UINT64)(UINTN)ZumaDumpStuck);
+    WriteTrapStub (mTrapVbar + 0x280, (UINT64)(UINTN)ZumaDumpStuck);
+    WriteTrapStub (mTrapVbar + 0x480, (UINT64)(UINTN)ZumaDumpStuck);
+    for (Off = 0; Off < 2048; Off += 64) {
+      __asm__ volatile ("dc cvau, %0" :: "r" (mTrapVbar + Off) : "memory");
+    }
+    __asm__ volatile ("dsb ish" ::: "memory");
+    for (Off = 0; Off < 2048; Off += 64) {
+      __asm__ volatile ("ic ivau, %0" :: "r" (mTrapVbar + Off) : "memory");
+    }
+    __asm__ volatile ("dsb ish; isb" ::: "memory");
+    __asm__ volatile ("msr vbar_el2, %0; isb" :: "r" (mTrapVbar) : "memory");
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+SilentOpenProtocol (
+  IN  EFI_HANDLE  Handle,
+  IN  EFI_GUID    *Protocol,
+  OUT VOID        **Interface OPTIONAL,
+  IN  EFI_HANDLE  AgentHandle,
+  IN  EFI_HANDLE  ControllerHandle,
+  IN  UINT32      Attributes
+  )
+{
+  EFI_STATUS  St = mSilentOrigOpenProt (Handle, Protocol, Interface, AgentHandle, ControllerHandle, Attributes);
+
+  if (mInBootAa64 && !EFI_ERROR (St) && (Interface != NULL) && (*Interface != NULL) &&
+      CompareGuid (Protocol, &gEfiBlockIoProtocolGuid) && (mSilentOrigRead == NULL)) {
+    mSilentBlk      = (EFI_BLOCK_IO_PROTOCOL *)(*Interface);
+    mSilentOrigRead = mSilentBlk->ReadBlocks;
+    mSilentBlk->ReadBlocks = SilentBlockRead;
+  }
+  return St;
+}
+
 STATIC
 VOID
 EFIAPI
@@ -927,29 +993,6 @@ ZumaHbTimer (
   if (mInBootAa64) {
     mHbToggle = !mHbToggle;
     BmBar (14, mHbToggle ? 0xFF00FF00U : 0xFF0000FFU);
-    if (!mTrapArmed && (mTrapVbar != NULL)) {
-      mAfterRb4Ticks++;
-      if (mAfterRb4Ticks >= 15) {
-        UINT64  CurVbar;
-        UINTN   Off;
-        BmBar (12, 0xFF00FFFFU); // CYAN: arming VBAR_EL2 trap after 15s!
-        mTrapArmed = TRUE;
-        __asm__ volatile ("mrs %0, vbar_el2" : "=r" (CurVbar));
-        CopyMem (mTrapVbar, (VOID *)(UINTN)CurVbar, 2048);
-        WriteTrapStub (mTrapVbar + 0x080, (UINT64)(UINTN)ZumaDumpStuck);
-        WriteTrapStub (mTrapVbar + 0x280, (UINT64)(UINTN)ZumaDumpStuck);
-        WriteTrapStub (mTrapVbar + 0x480, (UINT64)(UINTN)ZumaDumpStuck);
-        for (Off = 0; Off < 2048; Off += 64) {
-          __asm__ volatile ("dc cvau, %0" :: "r" (mTrapVbar + Off) : "memory");
-        }
-        __asm__ volatile ("dsb ish" ::: "memory");
-        for (Off = 0; Off < 2048; Off += 64) {
-          __asm__ volatile ("ic ivau, %0" :: "r" (mTrapVbar + Off) : "memory");
-        }
-        __asm__ volatile ("dsb ish; isb" ::: "memory");
-        __asm__ volatile ("msr vbar_el2, %0; isb" :: "r" (mTrapVbar) : "memory");
-      }
-    }
   }
 }
 
@@ -1712,6 +1755,7 @@ TryBootWindowsFromFs (
           Print (L"    [EXC] reg=%r\n", Status);
         }
         if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ZumaHbTimer, NULL, &HbEv))) {
+          mHbEv     = HbEv;
           mTrapVbar = (UINT8 *)AllocatePages (1);
           if ((mTrapVbar != NULL) && (Cpu != NULL)) {
             Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)mTrapVbar, 4096, 0);
@@ -1743,6 +1787,10 @@ TryBootWindowsFromFs (
       if (mOrigResetSystem == NULL) {
         mOrigResetSystem = gRT->ResetSystem;
         gRT->ResetSystem = HookResetSystem;
+      }
+      if (mSilentOrigOpenProt == NULL) {
+        mSilentOrigOpenProt = gBS->OpenProtocol;
+        gBS->OpenProtocol   = SilentOpenProtocol;
       }
       mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
