@@ -787,6 +787,7 @@ WriteTrapStub (
   *Lit    = FnAddr;
 }
 
+#if 0
 STATIC
 EFI_TPL
 EFIAPI
@@ -888,6 +889,7 @@ HookSetMem (
   }
   mOrigSetMem (Buffer, Size, Value);
 }
+#endif
 
 STATIC
 VOID
