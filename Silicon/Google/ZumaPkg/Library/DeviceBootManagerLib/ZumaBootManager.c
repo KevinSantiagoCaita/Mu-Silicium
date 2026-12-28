@@ -546,15 +546,15 @@ DumpXhciState (
 
 STATIC EFI_EXIT_BOOT_SERVICES  mOrigExitBootServices = NULL;
 STATIC EFI_GET_VARIABLE        mOrigGetVariable      = NULL;
-STATIC EFI_SET_VARIABLE        mOrigSetVariable      = NULL;
-STATIC EFI_GET_TIME            mOrigGetTime          = NULL;
 STATIC EFI_TEXT_CLEAR_SCREEN   mOrigClearScreen      = NULL;
 STATIC EFI_TEXT_STRING         mOrigOutputString     = NULL;
 STATIC EFI_RESET_SYSTEM        mOrigResetSystem      = NULL;
-STATIC EFI_LOCATE_PROTOCOL     mOrigLocateProtocol   = NULL;
 STATIC BOOLEAN                 mInBootAa64           = FALSE;
 STATIC BOOLEAN                 mInOwnPrint           = FALSE;
 #if 0
+STATIC EFI_SET_VARIABLE        mOrigSetVariable      = NULL;
+STATIC EFI_GET_TIME            mOrigGetTime          = NULL;
+STATIC EFI_LOCATE_PROTOCOL     mOrigLocateProtocol   = NULL;
 STATIC EFI_HANDLE_PROTOCOL     mOrigHandleProtocol   = NULL;
 STATIC EFI_OPEN_PROTOCOL       mOrigOpenProtocol     = NULL;
 STATIC EFI_LOCATE_HANDLE_BUFFER mOrigLocateHandleBuf = NULL;
