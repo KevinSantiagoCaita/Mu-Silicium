@@ -27,7 +27,7 @@
 #define ZUMA_OEM_REV       0x00000001U
 #define ZUMA_CREATOR_REV   0x00000001U
 
-#define ZUMA_CORE_COUNT    9U
+#define ZUMA_CORE_COUNT    1U
 
 #pragma pack (1)
 
@@ -69,9 +69,17 @@ STATIC UINT8  mZumaDsdtAml[] = {
   'Z', 'U', 'M', 'A',                               // CreatorId
   0x01, 0x00, 0x00, 0x00,                           // CreatorRevision
 
-  // Scope (\_SB) — 0x10 PkgLen ... (verified: body=84B, total=86B -> 0x46, 0x05)
-  0x10, 0x46, 0x05,
+  // Scope (\_SB) — 0x10 PkgLen ... (body=112B: _SB_(4) + CPU0(28) + USB0(80), total=114B -> 0x42, 0x07)
+  0x10, 0x42, 0x07,
   '_', 'S', 'B', '_',
+
+  // Device (CPU0) — 0x5B 0x82 PkgLen "CPU0" (body=25B, total=26B -> 0x1A; total node=28B)
+  0x5B, 0x82, 0x1A,
+  'C', 'P', 'U', '0',
+  // Name (_HID, "ACPI0007") — 15 bytes
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  // Name (_UID, 0x00) — 6 bytes
+  0x08, '_', 'U', 'I', 'D', 0x00,
 
   // Device (USB0) — 0x5B 0x82 PkgLen "USB0" (verified: body=76B, total=78B -> 0x4E, 0x04)
   0x5B, 0x82, 0x4E, 0x04,
@@ -180,6 +188,8 @@ InstallMadt (
     C->MPIDR                       = (UINT64)(i << 8);
     C->GICRBaseAddress             = 0; // Using GICR range structure below
     C->ParkingProtocolVersion      = 0;
+    C->PerformanceInterruptGsiv    = 23; // PPI 7 (16 + 7)
+    C->VGICMaintenanceInterrupt    = 25; // PPI 9 (16 + 9)
   }
 
   // GICv3 Distributor @ 0x10400000

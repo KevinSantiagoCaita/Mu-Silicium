@@ -1128,10 +1128,16 @@ HookExitBootServices (
   IN UINTN       MapKey
   )
 {
+  EFI_STATUS  St;
+
   if (mInBootAa64) {
     BmBar (7, 0xFFFFFF00U); // YELLOW: ExitBootServices called!
   }
-  return mOrigExitBootServices (ImageHandle, MapKey);
+  St = mOrigExitBootServices (ImageHandle, MapKey);
+  if (mInBootAa64) {
+    BmBar (8, EFI_ERROR (St) ? 0xFFFF0000U : 0xFF00FF00U); // GREEN=OK, RED=err
+  }
+  return St;
 }
 
 STATIC
