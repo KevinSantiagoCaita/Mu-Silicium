@@ -926,9 +926,11 @@ ZumaBootExc (
   }
 }
 
-STATIC VOID EFIAPI ZumaHit1 (VOID) { BmBar (13, 0xFF00FF00U); BmDrawHex64 (12, 0x0000000000179754ULL, 0xFF00FF00U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+STATIC VOID EFIAPI ZumaHit1 (VOID) { BmBar (13, 0xFFFF00FFU); BmDrawHex64 (12, 0x00000000001795B4ULL, 0xFFFF00FFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+#if 0
 STATIC VOID EFIAPI ZumaHit2 (VOID) { BmBar (13, 0xFFFF0000U); BmDrawHex64 (12, 0x0000000000179798ULL, 0xFFFF0000U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
 STATIC VOID EFIAPI ZumaHit3 (VOID) { BmBar (13, 0xFF00FFFFU); BmDrawHex64 (12, 0x0000000000033114ULL, 0xFF00FFFFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+#endif
 
 #if 0
 STATIC
@@ -1074,27 +1076,18 @@ SilentBlockRead (
   }
   if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
     EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
-    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x179754U);
-    UINT8                  *P2  = (UINT8 *)(UINTN)(mBootAa64Base + 0x179798U);
-    UINT8                  *P3  = (UINT8 *)(UINTN)(mBootAa64Base + 0x033114U);
+    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x1795B4U);
     UINTN                  Off;
     if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
-      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P3 & ~0xFFFULL, 4096, 0);
     }
     WriteBootExcStub (P1, (UINT64)(UINTN)ZumaHit1);
-    WriteBootExcStub (P2, (UINT64)(UINTN)ZumaHit2);
-    WriteBootExcStub (P3, (UINT64)(UINTN)ZumaHit3);
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
-      __asm__ volatile ("dc cvau, %0" :: "r" (P2 + Off) : "memory");
-      __asm__ volatile ("dc cvau, %0" :: "r" (P3 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish" ::: "memory");
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
-      __asm__ volatile ("ic ivau, %0" :: "r" (P2 + Off) : "memory");
-      __asm__ volatile ("ic ivau, %0" :: "r" (P3 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish; isb" ::: "memory");
     BmBar (12, 0xFFFFFF00U); // YELLOW: armed exit probe at 0x22F634
