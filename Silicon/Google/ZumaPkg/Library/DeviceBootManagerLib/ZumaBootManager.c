@@ -1144,6 +1144,20 @@ HookExitBootServices (
   St = mOrigExitBootServices (ImageHandle, MapKey);
   if (mInBootAa64) {
     BmBar (8, EFI_ERROR (St) ? 0xFFFF0000U : 0xFF00FF00U); // GREEN=OK, RED=err
+    if (!EFI_ERROR (St)) {
+      UINT64  Hcr, Sctlr, Vbar, Cnthctl, Mpidr;
+      __asm__ volatile ("mrs %0, hcr_el2"     : "=r" (Hcr));
+      __asm__ volatile ("mrs %0, sctlr_el2"   : "=r" (Sctlr));
+      __asm__ volatile ("mrs %0, vbar_el2"    : "=r" (Vbar));
+      __asm__ volatile ("mrs %0, cnthctl_el2" : "=r" (Cnthctl));
+      __asm__ volatile ("mrs %0, mpidr_el1"   : "=r" (Mpidr));
+      BmDrawHex64 (12, (UINT64)(UINTN)__builtin_return_address (0), 0xFFFFFFFFU); // WHITE:   LR in winload
+      BmDrawHex64 (13, Hcr,     0xFF00FF00U);                                     // GREEN:   HCR_EL2
+      BmDrawHex64 (14, Sctlr,   0xFFFFFF00U);                                     // YELLOW:  SCTLR_EL2
+      BmDrawHex64 (15, Vbar,    0xFF00FFFFU);                                     // CYAN:    VBAR_EL2
+      BmDrawHex64 (16, Cnthctl, 0xFFFF8000U);                                     // ORANGE:  CNTHCTL_EL2
+      BmDrawHex64 (17, Mpidr,   0xFFFF00FFU);                                     // MAGENTA: MPIDR_EL1
+    }
   }
   return St;
 }

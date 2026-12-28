@@ -176,7 +176,12 @@ InstallMadt (
     EFI_ACPI_6_5_MULTIPLE_APIC_DESCRIPTION_TABLE_REVISION
     );
 
-  // Verified from shiba_live.dtb: 9 ARMv9 cores, reg = 0x000, 0x100, ..., 0x800
+  // Use live boot CPU MPIDR_EL1 so Windows HAL matches the active redistributor
+  // even if ABL boots UEFI on a non-zero core (e.g. Cortex-X3 0x800).
+  UINT64  BootMpidr;
+  __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (BootMpidr));
+  BootMpidr &= 0xFF00FFFFFFULL;
+
   for (i = 0; i < ZUMA_CORE_COUNT; i++) {
     EFI_ACPI_6_5_GIC_STRUCTURE  *C = &Madt.GicC[i];
 
@@ -185,8 +190,8 @@ InstallMadt (
     C->CPUInterfaceNumber          = (UINT32)i;
     C->AcpiProcessorUid            = (UINT32)i;
     C->Flags                       = EFI_ACPI_6_5_GIC_ENABLED;
-    C->MPIDR                       = (UINT64)(i << 8);
-    C->GICRBaseAddress             = ZUMA_GICR_BASE;
+    C->MPIDR                       = (i == 0) ? BootMpidr : (UINT64)(i << 8);
+    C->GICRBaseAddress             = 0;
     C->ParkingProtocolVersion      = 0;
     C->PerformanceInterruptGsiv    = 23; // PPI 7 (16 + 7)
     C->VGICMaintenanceInterrupt    = 25; // PPI 9 (16 + 9)
