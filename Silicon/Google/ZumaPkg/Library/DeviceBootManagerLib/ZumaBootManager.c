@@ -566,6 +566,24 @@ STATIC BOOLEAN                 mInBootAa64           = FALSE;
 STATIC BOOLEAN                 mInOwnPrint           = FALSE;
 STATIC UINTN                   mLpCount              = 0;
 STATIC UINTN                   mHpCount              = 0;
+STATIC EFI_IMAGE_LOAD          mOrigLoadImage        = NULL;
+STATIC EFI_IMAGE_START         mOrigStartImage       = NULL;
+STATIC EFI_FREE_PAGES          mOrigFreePages        = NULL;
+STATIC EFI_CALCULATE_CRC32     mOrigCalcCrc32        = NULL;
+STATIC EFI_STALL               mOrigStall            = NULL;
+STATIC EFI_CREATE_EVENT        mOrigCreateEvent      = NULL;
+STATIC EFI_CHECK_EVENT         mOrigCheckEvent       = NULL;
+STATIC EFI_ALLOCATE_POOL       mOrigAllocatePool     = NULL;
+STATIC EFI_PROTOCOLS_PER_HANDLE mOrigProtPerHandle   = NULL;
+STATIC EFI_OPEN_PROTOCOL_INFORMATION mOrigOpenProtInfo = NULL;
+STATIC EFI_CONNECT_CONTROLLER  mOrigConnectCtrl      = NULL;
+STATIC EFI_GET_NEXT_VARIABLE_NAME mOrigGetNextVar    = NULL;
+STATIC UINTN                   mS3pCount             = 0;
+STATIC UINTN                   mCrcCount             = 0;
+STATIC UINTN                   mStallCount           = 0;
+STATIC UINTN                   mCeCount              = 0;
+STATIC UINTN                   mFpCount              = 0;
+STATIC UINTN                   mApoolCount           = 0;
 STATIC UINTN                   mMiscCount            = 0;
 STATIC UINTN                   mRbCount              = 0;
 
@@ -725,6 +743,11 @@ HookBlockRead (
     Print (L"[RB%d] lba=%lx sz=%lx ", mRbCount, Lba, BufferSize);
     St = mOrigBlockRead (This, MediaId, Lba, BufferSize, Buffer);
     Print (L"%r\n", St);
+    if ((mRbCount == 4) && !EFI_ERROR (St) && (Buffer != NULL) && (BufferSize >= 16)) {
+      UINT8  *B = (UINT8 *)Buffer;
+      Print (L"[RB4B] %02x%02x%02x%02x %02x%02x%02x%02x\n",
+             B[0], B[1], B[2], B[3], B[4], B[5], B[6], B[7]);
+    }
     mInOwnPrint = FALSE;
     return St;
   }
@@ -958,6 +981,250 @@ HookGetTime (
 STATIC
 EFI_STATUS
 EFIAPI
+HookFreePages (
+  IN EFI_PHYSICAL_ADDRESS  Memory,
+  IN UINTN                 Pages
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigFreePages (Memory, Pages);
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 3) && (mFpCount < 10)) {
+    mInOwnPrint = TRUE;
+    mFpCount++;
+    Print (L"[FP%d] pg=%lx %r\n", mFpCount, Pages, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookCalcCrc32 (
+  IN  VOID    *Data,
+  IN  UINTN   DataSize,
+  OUT UINT32  *Crc32
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigCalcCrc32 (Data, DataSize, Crc32);
+  if (mInBootAa64 && !mInOwnPrint && (mCrcCount < 8)) {
+    mInOwnPrint = TRUE;
+    mCrcCount++;
+    Print (L"[CRC%d] sz=%lx %r\n", mCrcCount, DataSize, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookStall (
+  IN UINTN  Microseconds
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 3) && (mStallCount < 5)) {
+    mInOwnPrint = TRUE;
+    mStallCount++;
+    Print (L"[STALL%d] us=%ld\n", mStallCount, Microseconds);
+    mInOwnPrint = FALSE;
+  }
+  return mOrigStall (Microseconds);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookCreateEvent (
+  IN  UINT32            Type,
+  IN  EFI_TPL           NotifyTpl,
+  IN  EFI_EVENT_NOTIFY  NotifyFunction OPTIONAL,
+  IN  VOID              *NotifyContext OPTIONAL,
+  OUT EFI_EVENT         *Event
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigCreateEvent (Type, NotifyTpl, NotifyFunction, NotifyContext, Event);
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 3) && (mCeCount < 10)) {
+    mInOwnPrint = TRUE;
+    mCeCount++;
+    Print (L"[CE%d] t=%x %r\n", mCeCount, Type, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookCheckEvent (
+  IN EFI_EVENT  Event
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigCheckEvent (Event);
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 3) && (mS3pCount < 8)) {
+    mInOwnPrint = TRUE;
+    mS3pCount++;
+    Print (L"[CHK%d] %r\n", mS3pCount, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookAllocatePool (
+  IN  EFI_MEMORY_TYPE  PoolType,
+  IN  UINTN            Size,
+  OUT VOID             **Buffer
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigAllocatePool (PoolType, Size, Buffer);
+  if (mInBootAa64 && !mInOwnPrint && (EFI_ERROR (St) || ((mRbCount >= 4) && (mApoolCount < 10)))) {
+    mInOwnPrint = TRUE;
+    mApoolCount++;
+    Print (L"[APL%d] sz=%lx %r\n", mApoolCount, Size, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookProtPerHandle (
+  IN  EFI_HANDLE  Handle,
+  OUT EFI_GUID    ***ProtocolBuffer,
+  OUT UINTN       *ProtocolBufferCount
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigProtPerHandle (Handle, ProtocolBuffer, ProtocolBufferCount);
+  if (mInBootAa64 && !mInOwnPrint && (mS3pCount < 15)) {
+    mInOwnPrint = TRUE;
+    mS3pCount++;
+    Print (L"[PPH%d] %r\n", mS3pCount, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookOpenProtInfo (
+  IN  EFI_HANDLE                            Handle,
+  IN  EFI_GUID                              *Protocol,
+  OUT EFI_OPEN_PROTOCOL_INFORMATION_ENTRY   **EntryBuffer,
+  OUT UINTN                                 *EntryCount
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigOpenProtInfo (Handle, Protocol, EntryBuffer, EntryCount);
+  if (mInBootAa64 && !mInOwnPrint && (mS3pCount < 15)) {
+    mInOwnPrint = TRUE;
+    mS3pCount++;
+    Print (L"[OPI%d] %08x %r\n", mS3pCount, (Protocol != NULL) ? Protocol->Data1 : 0, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookConnectCtrl (
+  IN EFI_HANDLE                ControllerHandle,
+  IN EFI_HANDLE                *DriverImageHandle OPTIONAL,
+  IN EFI_DEVICE_PATH_PROTOCOL  *RemainingDevicePath OPTIONAL,
+  IN BOOLEAN                   Recursive
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint) {
+    mInOwnPrint = TRUE;
+    Print (L"[CC] rec=%d\n", Recursive);
+    mInOwnPrint = FALSE;
+  }
+  return mOrigConnectCtrl (ControllerHandle, DriverImageHandle, RemainingDevicePath, Recursive);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookGetNextVar (
+  IN OUT UINTN     *VariableNameSize,
+  IN OUT CHAR16    *VariableName,
+  IN OUT EFI_GUID  *VendorGuid
+  )
+{
+  EFI_STATUS  St;
+
+  St = mOrigGetNextVar (VariableNameSize, VariableName, VendorGuid);
+  if (mInBootAa64 && !mInOwnPrint && (mS3pCount < 15)) {
+    mInOwnPrint = TRUE;
+    mS3pCount++;
+    Print (L"[GNV%d] %r\n", mS3pCount, St);
+    mInOwnPrint = FALSE;
+  }
+  return St;
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookLoadImage (
+  IN  BOOLEAN                   BootPolicy,
+  IN  EFI_HANDLE                ParentImageHandle,
+  IN  EFI_DEVICE_PATH_PROTOCOL  *DevicePath,
+  IN  VOID                      *SourceBuffer OPTIONAL,
+  IN  UINTN                     SourceSize,
+  OUT EFI_HANDLE                *ImageHandle
+  )
+{
+  EFI_STATUS  St;
+
+  if (mInBootAa64 && !mInOwnPrint) {
+    mInOwnPrint = TRUE;
+    Print (L"[LI] sz=%lx ", SourceSize);
+    St = mOrigLoadImage (BootPolicy, ParentImageHandle, DevicePath, SourceBuffer, SourceSize, ImageHandle);
+    Print (L"%r\n", St);
+    mInOwnPrint = FALSE;
+    return St;
+  }
+  return mOrigLoadImage (BootPolicy, ParentImageHandle, DevicePath, SourceBuffer, SourceSize, ImageHandle);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookStartImage (
+  IN  EFI_HANDLE  ImageHandle,
+  OUT UINTN       *ExitDataSize,
+  OUT CHAR16      **ExitData OPTIONAL
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint) {
+    mInOwnPrint = TRUE;
+    Print (L"[SI] enter\n");
+    mInOwnPrint = FALSE;
+  }
+  return mOrigStartImage (ImageHandle, ExitDataSize, ExitData);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
 HookLocateHandleBuf (
   IN     EFI_LOCATE_SEARCH_TYPE  SearchType,
   IN     EFI_GUID                *Protocol OPTIONAL,
@@ -1138,6 +1405,54 @@ TryBootWindowsFromFs (
       if (mOrigGetTime == NULL) {
         mOrigGetTime = gRT->GetTime;
         gRT->GetTime = HookGetTime;
+      }
+      if (mOrigFreePages == NULL) {
+        mOrigFreePages = gBS->FreePages;
+        gBS->FreePages = HookFreePages;
+      }
+      if (mOrigCalcCrc32 == NULL) {
+        mOrigCalcCrc32 = gBS->CalculateCrc32;
+        gBS->CalculateCrc32 = HookCalcCrc32;
+      }
+      if (mOrigStall == NULL) {
+        mOrigStall = gBS->Stall;
+        gBS->Stall = HookStall;
+      }
+      if (mOrigCreateEvent == NULL) {
+        mOrigCreateEvent = gBS->CreateEvent;
+        gBS->CreateEvent = HookCreateEvent;
+      }
+      if (mOrigCheckEvent == NULL) {
+        mOrigCheckEvent = gBS->CheckEvent;
+        gBS->CheckEvent = HookCheckEvent;
+      }
+      if (mOrigAllocatePool == NULL) {
+        mOrigAllocatePool = gBS->AllocatePool;
+        gBS->AllocatePool = HookAllocatePool;
+      }
+      if (mOrigProtPerHandle == NULL) {
+        mOrigProtPerHandle = gBS->ProtocolsPerHandle;
+        gBS->ProtocolsPerHandle = HookProtPerHandle;
+      }
+      if (mOrigOpenProtInfo == NULL) {
+        mOrigOpenProtInfo = gBS->OpenProtocolInformation;
+        gBS->OpenProtocolInformation = HookOpenProtInfo;
+      }
+      if (mOrigConnectCtrl == NULL) {
+        mOrigConnectCtrl = gBS->ConnectController;
+        gBS->ConnectController = HookConnectCtrl;
+      }
+      if (mOrigGetNextVar == NULL) {
+        mOrigGetNextVar = gRT->GetNextVariableName;
+        gRT->GetNextVariableName = HookGetNextVar;
+      }
+      if (mOrigLoadImage == NULL) {
+        mOrigLoadImage = gBS->LoadImage;
+        gBS->LoadImage = HookLoadImage;
+      }
+      if (mOrigStartImage == NULL) {
+        mOrigStartImage = gBS->StartImage;
+        gBS->StartImage = HookStartImage;
       }
       mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
