@@ -666,6 +666,71 @@ BmDrawHex64 (
   __asm__ volatile ("dsb sy" ::: "memory");
 }
 
+typedef struct {
+  UINT64  Base;
+  UINT64  End;
+  UINT32  Guid1;
+} ZUMA_MOD_INFO;
+
+STATIC ZUMA_MOD_INFO  mMods[128];
+STATIC UINTN          mModCount = 0;
+
+STATIC
+VOID
+RecordLoadedModules (
+  VOID
+  )
+{
+  EFI_HANDLE                 *Handles = NULL;
+  UINTN                      Count = 0;
+  UINTN                      i;
+
+  mModCount = 0;
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiLoadedImageProtocolGuid, NULL, &Count, &Handles))) {
+    return;
+  }
+  for (i = 0; i < Count && mModCount < 128; i++) {
+    EFI_LOADED_IMAGE_PROTOCOL  *Li = NULL;
+    UINT32                     G1 = 0;
+    if (!EFI_ERROR (gBS->HandleProtocol (Handles[i], &gEfiLoadedImageProtocolGuid, (VOID **)&Li)) && (Li != NULL)) {
+      EFI_DEVICE_PATH_PROTOCOL  *Dp = Li->FilePath;
+      while ((Dp != NULL) && !IsDevicePathEnd (Dp)) {
+        if ((DevicePathType (Dp) == MEDIA_DEVICE_PATH) && (DevicePathSubType (Dp) == MEDIA_PIWG_FW_FILE_DP)) {
+          G1 = ((MEDIA_FW_VOL_FILEPATH_DEVICE_PATH *)Dp)->FvFileName.Data1;
+          break;
+        }
+        Dp = NextDevicePathNode (Dp);
+      }
+      if (G1 == 0) {
+        G1 = (UINT32)(UINTN)Li->ImageBase;
+      }
+      mMods[mModCount].Base  = (UINT64)(UINTN)Li->ImageBase;
+      mMods[mModCount].End   = (UINT64)(UINTN)Li->ImageBase + (UINT64)Li->ImageSize;
+      mMods[mModCount].Guid1 = G1;
+      mModCount++;
+    }
+  }
+  if (Handles != NULL) {
+    FreePool (Handles);
+  }
+}
+
+STATIC
+UINT64
+ResolveMod (
+  IN UINT64  Addr
+  )
+{
+  UINTN  i;
+
+  for (i = 0; i < mModCount; i++) {
+    if ((Addr >= mMods[i].Base) && (Addr < mMods[i].End)) {
+      return ((UINT64)mMods[i].Guid1 << 32) | ((Addr - mMods[i].Base) & 0xFFFFFFFFULL);
+    }
+  }
+  return Addr;
+}
+
 STATIC
 VOID
 EFIAPI
@@ -681,10 +746,7 @@ ZumaDumpStuck (
   UINTN   i;
 
   for (i = 0; i < 4 && Fp != NULL && ((UINTN)Fp >= 0x80000000ULL) && ((UINTN)Fp < 0x100000000ULL); i++) {
-    UINT64  Ret = Fp[1];
-    C[i] = (Ret >= mBootAa64Base && Ret < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
-             ? (Ret - mBootAa64Base)
-             : Ret;
+    C[i] = ResolveMod (Fp[1]);
     if ((UINT64)Fp[0] <= (UINT64)(UINTN)Fp) {
       break;
     }
@@ -692,12 +754,12 @@ ZumaDumpStuck (
   }
 
   BmBar (13, 0xFFFF00FFU); // MAGENTA: trapped stuck PC!
-  BmDrawHex64 (12, Elr,  0xFFFFFFFFU); // Row 12: WHITE   = ELR_EL2
-  BmDrawHex64 (13, Lr,   0xFF00FF00U); // Row 13: GREEN   = LR
-  BmDrawHex64 (14, C[0], 0xFFFFFF00U); // Row 14: YELLOW  = caller 0
-  BmDrawHex64 (15, C[1], 0xFF00FFFFU); // Row 15: CYAN    = caller 1
-  BmDrawHex64 (16, C[2], 0xFFFF8000U); // Row 16: ORANGE  = caller 2
-  BmDrawHex64 (17, C[3], 0xFFFF00FFU); // Row 17: MAGENTA = caller 3
+  BmDrawHex64 (12, ResolveMod (Elr), 0xFFFFFFFFU); // Row 12: WHITE   = ELR (Guid1:Off)
+  BmDrawHex64 (13, ResolveMod (Lr),  0xFF00FF00U); // Row 13: GREEN   = LR  (Guid1:Off)
+  BmDrawHex64 (14, C[0],             0xFFFFFF00U); // Row 14: YELLOW  = caller 0
+  BmDrawHex64 (15, C[1],             0xFF00FFFFU); // Row 15: CYAN    = caller 1
+  BmDrawHex64 (16, C[2],             0xFFFF8000U); // Row 16: ORANGE  = caller 2
+  BmDrawHex64 (17, C[3],             0xFFFF00FFU); // Row 17: MAGENTA = caller 3
   while (TRUE) {
     __asm__ volatile ("wfi");
   }
@@ -1660,6 +1722,7 @@ TryBootWindowsFromFs (
           mBootAa64Size = (UINTN)Li->ImageSize;
           Print (L"    [IMG] base=%lx sz=%lx\n", mBootAa64Base, mBootAa64Size);
         }
+        RecordLoadedModules ();
         if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, NULL);
           Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, ZumaSyncExc);
