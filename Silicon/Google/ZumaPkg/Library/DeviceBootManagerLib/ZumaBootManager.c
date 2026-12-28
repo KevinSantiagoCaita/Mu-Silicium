@@ -934,21 +934,39 @@ ZumaHit1 (
   )
 {
   UINT64  Base    = mBootAa64Base;
-  UINT64  Glob5d8 = *(volatile UINT64 *)(UINTN)(Base + 0x28A5D8U);
-  UINT32  HeapIni = *(volatile UINT32 *)(UINTN)(Base + 0x28AA98U);
-  UINT64  Buckets = *(volatile UINT64 *)(UINTN)(Base + 0x28AAA0U);
+  UINT64  Glob5d8;
+  UINT32  HeapIni;
+  UINT64  Buckets;
   UINT64  MaxWalk = 0;
   UINT64  BadBkt  = 0xFFFFFFFFULL;
   UINT64  BadNode = 0x00000000CAFEBABEULL;
   UINT32  B;
 
-  if (Buckets != 0) {
+  BmBar (13, 0xFFFF00FFU); // MAGENTA immediately on entry to 0x5B3B4!
+  BmDrawHex64 (12, Base, 0xFFFF00FFU);
+
+  Glob5d8 = *(volatile UINT64 *)(UINTN)(Base + 0x28A5D8U);
+  BmDrawHex64 (12, Glob5d8, 0xFFFF00FFU); // MAGENTA: *(base+0x28A5D8)
+
+  HeapIni = *(volatile UINT32 *)(UINTN)(Base + 0x28AA98U);
+  BmDrawHex64 (13, HeapIni, 0xFF00FF00U); // GREEN:   *(base+0x28AA98)
+
+  Buckets = *(volatile UINT64 *)(UINTN)(Base + 0x28AAA0U);
+  BmDrawHex64 (14, Buckets, 0xFFFFFF00U); // YELLOW:  *(base+0x28AAA0)
+
+  if ((Buckets >= 0x80000000ULL) && (Buckets < 0x400000000ULL) && ((Buckets & 7ULL) == 0)) {
     for (B = 0; B < 7; B++) {
       UINT64  Cur  = *(volatile UINT64 *)(UINTN)(Buckets + (B * 8U));
       UINT64  Walk = 0;
       UINT64  Head = Cur;
       while ((Cur != 0) && (Walk < 1000)) {
-        UINT64  Next = *(volatile UINT64 *)(UINTN)(Cur + 0x10U);
+        UINT64  Next;
+        if ((Cur < 0x80000000ULL) || (Cur >= 0x400000000ULL) || ((Cur & 7ULL) != 0)) {
+          BadBkt  = B | 0xBAD00000ULL;
+          BadNode = Cur;
+          break;
+        }
+        Next = *(volatile UINT64 *)(UINTN)(Cur + 0x10U);
         Cur = Next & ~7ULL;
         Walk++;
         if (Walk >= 1000) {
@@ -965,13 +983,9 @@ ZumaHit1 (
     }
   }
 
-  BmBar (13, 0xFFFF00FFU);
-  BmDrawHex64 (12, Glob5d8, 0xFFFF00FFU); // MAGENTA: *(base+0x28A5D8)
-  BmDrawHex64 (13, HeapIni, 0xFF00FF00U); // GREEN:   *(base+0x28AA98)
-  BmDrawHex64 (14, Buckets, 0xFFFFFF00U); // YELLOW:  *(base+0x28AAA0)
   BmDrawHex64 (15, MaxWalk, 0xFF00FFFFU); // CYAN:    max walk (1000 = cycle!)
-  BmDrawHex64 (16, BadBkt,  0xFFFF8000U); // ORANGE:  cycle bucket or 0xFFFFFFFF
-  BmDrawHex64 (17, BadNode, 0xFFFFFFFFU); // WHITE:   node head or 0xCAFEBABE
+  BmDrawHex64 (16, BadBkt,  0xFFFF8000U); // ORANGE:  cycle bucket / 0xBAD0000x / 0xFFFFFFFF
+  BmDrawHex64 (17, BadNode, 0xFFFFFFFFU); // WHITE:   node head / bad ptr / 0xCAFEBABE
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) {
     __asm__ volatile ("wfi");
