@@ -717,6 +717,7 @@ RecordLoadedModules (
   }
 }
 
+#if 0
 STATIC
 UINT64
 ResolveMod (
@@ -732,6 +733,7 @@ ResolveMod (
   }
   return Addr;
 }
+#endif
 
 #if 0
 STATIC
