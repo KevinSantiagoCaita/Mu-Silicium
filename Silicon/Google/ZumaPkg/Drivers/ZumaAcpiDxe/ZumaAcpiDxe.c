@@ -186,7 +186,7 @@ InstallMadt (
     C->AcpiProcessorUid            = (UINT32)i;
     C->Flags                       = EFI_ACPI_6_5_GIC_ENABLED;
     C->MPIDR                       = (UINT64)(i << 8);
-    C->GICRBaseAddress             = 0; // Using GICR range structure below
+    C->GICRBaseAddress             = ZUMA_GICR_BASE;
     C->ParkingProtocolVersion      = 0;
     C->PerformanceInterruptGsiv    = 23; // PPI 7 (16 + 7)
     C->VGICMaintenanceInterrupt    = 25; // PPI 9 (16 + 9)
