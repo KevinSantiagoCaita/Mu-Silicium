@@ -928,6 +928,27 @@ ZumaBootExc (
 
 STATIC
 VOID
+WriteBootExcStubSp (
+  IN UINT8   *Slot,
+  IN UINT64  FnAddr
+  )
+{
+  volatile UINT32  *Code = (volatile UINT32 *)Slot;
+  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 32);
+
+  Code[0] = 0xA8C27BFDU; // ldp x29, x30, [sp], #0x20 (pop caller LR!)
+  Code[1] = 0xD53C4021U; // mrs x1, elr_el2
+  Code[2] = 0xF9400BE0U; // ldr x0, [sp, #0x10] (saved x21)
+  Code[3] = 0xAA1E03E3U; // mov x3, x30 (caller LR!)
+  Code[4] = 0x58000084U; // ldr x4, [pc, #16] -> Slot+32
+  Code[5] = 0xD63F0080U; // blr x4
+  Code[6] = 0x14000000U; // b .
+  Code[7] = 0xD503201FU; // nop
+  *Lit    = FnAddr;
+}
+
+STATIC
+VOID
 WriteBootExcStub (
   IN UINT8   *Slot,
   IN UINT64  FnAddr
@@ -1011,7 +1032,7 @@ SilentBlockRead (
     if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
     }
-    WriteBootExcStub (P1, (UINT64)(UINTN)ZumaBootExc);
+    WriteBootExcStubSp (P1, (UINT64)(UINTN)ZumaBootExc);
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
     }
