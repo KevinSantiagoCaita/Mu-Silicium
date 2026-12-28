@@ -676,14 +676,19 @@ ZumaHbTimer (
     BmBar (14, mHbToggle ? 0xFF00FF00U : 0xFF0000FFU);
     if ((mRbCount >= 4) && !mTrapArmed && (mTrapVbar != NULL)) {
       mAfterRb4Ticks++;
-      if (mAfterRb4Ticks >= 5) {
+      if (mAfterRb4Ticks == 1) {
+        BmBar (13, 0xFFFFFF00U); // YELLOW: timer STILL alive 1s after RB4!
+      }
+      if (mAfterRb4Ticks >= 3) {
         UINT64  CurVbar;
         UINTN   Off;
+        BmBar (12, 0xFF00FFFFU); // CYAN: arming VBAR_EL2 trap!
         mTrapArmed = TRUE;
         __asm__ volatile ("mrs %0, vbar_el2" : "=r" (CurVbar));
         CopyMem (mTrapVbar, (VOID *)(UINTN)CurVbar, 2048);
         WriteTrapStub (mTrapVbar + 0x080, (UINT64)(UINTN)ZumaDumpStuck);
         WriteTrapStub (mTrapVbar + 0x280, (UINT64)(UINTN)ZumaDumpStuck);
+        WriteTrapStub (mTrapVbar + 0x480, (UINT64)(UINTN)ZumaDumpStuck);
         for (Off = 0; Off < 2048; Off += 64) {
           __asm__ volatile ("dc cvau, %0" :: "r" (mTrapVbar + Off) : "memory");
         }
@@ -1456,6 +1461,9 @@ TryBootWindowsFromFs (
         }
         if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ZumaHbTimer, NULL, &HbEv))) {
           mTrapVbar = (UINT8 *)AllocatePages (1);
+          if ((mTrapVbar != NULL) && (Cpu != NULL)) {
+            Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)mTrapVbar, 4096, 0);
+          }
           gBS->SetTimer (HbEv, TimerPeriodic, 10000000); // 1s
         }
       }
