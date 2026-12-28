@@ -908,14 +908,18 @@ ZumaSyncExc (
   UINT64                      Elr  = (Ctx != NULL) ? Ctx->ELR : 0;
   UINT64                      Esr  = (Ctx != NULL) ? Ctx->ESR : 0;
   UINT64                      Far  = (Ctx != NULL) ? Ctx->FAR : 0;
-  UINT64                      Rva  = (Elr >= mBootAa64Base && mBootAa64Base != 0) ? (Elr - mBootAa64Base) : 0;
+  UINT64                      Lr   = (Ctx != NULL) ? Ctx->LR  : 0;
+  UINT64                      Rva  = (Elr >= mBootAa64Base && Elr < mBootAa64Base + mBootAa64Size && mBootAa64Base != 0)
+                                       ? (Elr - mBootAa64Base)
+                                       : Elr;
 
-  BmBar (13, 0xFFFF0000U); // RED: synchronous exception!
-  Print (L"\n[EXC] t=%d ESR=%lx ELR=%lx RVA=%lx\n", (UINT32)InterruptType, Esr, Elr, Rva);
-  Print (L"[EXC] FAR=%lx SP=%lx LR=%lx\n", Far, (Ctx != NULL) ? Ctx->SP : 0, (Ctx != NULL) ? Ctx->LR : 0);
-  if (Ctx != NULL) {
-    Print (L"[EXC] X0=%lx X1=%lx X2=%lx X3=%lx\n", Ctx->X0, Ctx->X1, Ctx->X2, Ctx->X3);
-  }
+  BmBar (13, 0xFFFF0000U); // RED: exception (Sync/SError/FIQ)!
+  BmDrawHex64 (12, (UINT64)(UINT32)InterruptType, 0xFFFF0000U); // Row 12: RED     = type (0=Sync, 2=FIQ, 3=SError)
+  BmDrawHex64 (13, Esr,                           0xFFFFFFFFU); // Row 13: WHITE   = ESR_EL2
+  BmDrawHex64 (14, Rva,                           0xFF00FF00U); // Row 14: GREEN   = ELR/RVA
+  BmDrawHex64 (15, Far,                           0xFFFFFF00U); // Row 15: YELLOW  = FAR_EL2
+  BmDrawHex64 (16, Lr,                            0xFF00FFFFU); // Row 16: CYAN    = LR
+  BmDrawHex64 (17, Elr,                           0xFFFF8000U); // Row 17: ORANGE  = raw ELR_EL2
   while (TRUE) {
     __asm__ volatile ("wfi");
   }
@@ -1748,6 +1752,10 @@ TryBootWindowsFromFs (
         if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, NULL);
           Status = Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SYNCHRONOUS_EXCEPTIONS, ZumaSyncExc);
+          Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_FIQ, NULL);
+          Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_FIQ, ZumaSyncExc);
+          Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SERROR, NULL);
+          Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SERROR, ZumaSyncExc);
           Print (L"    [EXC] reg=%r\n", Status);
         }
         if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ZumaHbTimer, NULL, &HbEv))) {
