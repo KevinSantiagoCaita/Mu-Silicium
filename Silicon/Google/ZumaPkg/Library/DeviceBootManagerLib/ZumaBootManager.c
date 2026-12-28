@@ -926,71 +926,7 @@ ZumaBootExc (
   }
 }
 
-STATIC
-VOID
-EFIAPI
-ZumaHit1 (
-  VOID
-  )
-{
-  UINT64  Base    = mBootAa64Base;
-  UINT64  Glob5d8;
-  UINT32  HeapIni;
-  UINT64  Buckets;
-  UINT64  MaxWalk = 0;
-  UINT64  BadBkt  = 0xFFFFFFFFULL;
-  UINT64  BadNode = 0x00000000CAFEBABEULL;
-  UINT32  B;
-
-  BmBar (13, 0xFFFF00FFU); // MAGENTA immediately on entry to 0x5B3B4!
-  BmDrawHex64 (12, Base, 0xFFFF00FFU);
-
-  Glob5d8 = *(volatile UINT64 *)(UINTN)(Base + 0x28A5D8U);
-  BmDrawHex64 (12, Glob5d8, 0xFFFF00FFU); // MAGENTA: *(base+0x28A5D8)
-
-  HeapIni = *(volatile UINT32 *)(UINTN)(Base + 0x28AA98U);
-  BmDrawHex64 (13, HeapIni, 0xFF00FF00U); // GREEN:   *(base+0x28AA98)
-
-  Buckets = *(volatile UINT64 *)(UINTN)(Base + 0x28AAA0U);
-  BmDrawHex64 (14, Buckets, 0xFFFFFF00U); // YELLOW:  *(base+0x28AAA0)
-
-  if ((Buckets >= 0x80000000ULL) && (Buckets < 0x400000000ULL) && ((Buckets & 7ULL) == 0)) {
-    for (B = 0; B < 7; B++) {
-      UINT64  Cur  = *(volatile UINT64 *)(UINTN)(Buckets + (B * 8U));
-      UINT64  Walk = 0;
-      UINT64  Head = Cur;
-      while ((Cur != 0) && (Walk < 1000)) {
-        UINT64  Next;
-        if ((Cur < 0x80000000ULL) || (Cur >= 0x400000000ULL) || ((Cur & 7ULL) != 0)) {
-          BadBkt  = B | 0xBAD00000ULL;
-          BadNode = Cur;
-          break;
-        }
-        Next = *(volatile UINT64 *)(UINTN)(Cur + 0x10U);
-        Cur = Next & ~7ULL;
-        Walk++;
-        if (Walk >= 1000) {
-          BadBkt  = B;
-          BadNode = Head;
-        }
-      }
-      if (Walk > MaxWalk) {
-        MaxWalk = Walk;
-        if (BadBkt == 0xFFFFFFFFULL) {
-          BadNode = Head;
-        }
-      }
-    }
-  }
-
-  BmDrawHex64 (15, MaxWalk, 0xFF00FFFFU); // CYAN:    max walk (1000 = cycle!)
-  BmDrawHex64 (16, BadBkt,  0xFFFF8000U); // ORANGE:  cycle bucket / 0xBAD0000x / 0xFFFFFFFF
-  BmDrawHex64 (17, BadNode, 0xFFFFFFFFU); // WHITE:   node head / bad ptr / 0xCAFEBABE
-  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
-  while (TRUE) {
-    __asm__ volatile ("wfi");
-  }
-}
+STATIC VOID EFIAPI ZumaHit1 (VOID) { BmBar (13, 0xFFFF00FFU); BmDrawHex64 (12, 0x000000000005B370ULL, 0xFFFF00FFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
 #if 0
 STATIC VOID EFIAPI ZumaHit2 (VOID) { BmBar (13, 0xFFFF0000U); BmDrawHex64 (12, 0x00000000001A4208ULL, 0xFFFF0000U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
 STATIC VOID EFIAPI ZumaHit3 (VOID) { BmBar (13, 0xFF00FFFFU); BmDrawHex64 (12, 0x00000000001A9908ULL, 0xFF00FFFFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
@@ -1140,7 +1076,7 @@ SilentBlockRead (
   }
   if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
     EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
-    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x05B3B4U);
+    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x05B370U);
     UINTN                  Off;
     if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
@@ -1154,7 +1090,7 @@ SilentBlockRead (
       __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish; isb" ::: "memory");
-    BmBar (12, 0xFFFFFF00U); // YELLOW: armed Stage 4u heap dump at 0x5B3B4 (128B flush)
+    BmBar (12, 0xFFFFFF00U); // YELLOW: armed Stage 4v probe at 0x5B370
   }
   return St;
 }
