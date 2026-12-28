@@ -589,6 +589,13 @@ STATIC UINTN                   mApoolCount           = 0;
 STATIC UINTN                   mMiscCount            = 0;
 STATIC UINTN                   mRbCount              = 0;
 
+STATIC EFI_RAISE_TPL           mOrigRaiseTpl         = NULL;
+STATIC EFI_SET_TIMER           mOrigSetTimer         = NULL;
+STATIC EFI_CLOSE_EVENT         mOrigCloseEvent       = NULL;
+STATIC EFI_SIGNAL_EVENT        mOrigSignalEvent      = NULL;
+STATIC EFI_COPY_MEM            mOrigCopyMem          = NULL;
+STATIC EFI_SET_MEM             mOrigSetMem           = NULL;
+STATIC UINTN                   mT3Count              = 0;
 STATIC UINTN                   mBootAa64Base         = 0;
 STATIC UINTN                   mBootAa64Size         = 0;
 STATIC BOOLEAN                 mHbToggle             = FALSE;
@@ -636,6 +643,108 @@ WriteTrapStub (
   Code[4] = 0xD63F0060U; // blr x3
   Code[5] = 0x14000000U; // b .
   *Lit    = FnAddr;
+}
+
+STATIC
+EFI_TPL
+EFIAPI
+HookRaiseTpl (
+  IN EFI_TPL  NewTpl
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 4) && (mT3Count < 10)) {
+    mInOwnPrint = TRUE;
+    mT3Count++;
+    Print (L"[TPL%d] %d\n", mT3Count, (UINT32)NewTpl);
+    mInOwnPrint = FALSE;
+  }
+  return mOrigRaiseTpl (NewTpl);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookSetTimer (
+  IN EFI_EVENT        Event,
+  IN EFI_TIMER_DELAY  Type,
+  IN UINT64           TriggerTime
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 4) && (mT3Count < 10)) {
+    mInOwnPrint = TRUE;
+    mT3Count++;
+    Print (L"[STMR%d] t=%d\n", mT3Count, Type);
+    mInOwnPrint = FALSE;
+  }
+  return mOrigSetTimer (Event, Type, TriggerTime);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookCloseEvent (
+  IN EFI_EVENT  Event
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 4) && (mT3Count < 10)) {
+    mInOwnPrint = TRUE;
+    mT3Count++;
+    Print (L"[CLSE%d]\n", mT3Count);
+    mInOwnPrint = FALSE;
+  }
+  return mOrigCloseEvent (Event);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+HookSignalEvent (
+  IN EFI_EVENT  Event
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 4) && (mT3Count < 10)) {
+    mInOwnPrint = TRUE;
+    mT3Count++;
+    Print (L"[SIG%d]\n", mT3Count);
+    mInOwnPrint = FALSE;
+  }
+  return mOrigSignalEvent (Event);
+}
+
+STATIC
+VOID
+EFIAPI
+HookCopyMem (
+  IN VOID   *Destination,
+  IN VOID   *Source,
+  IN UINTN  Length
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 4) && (mT3Count < 10)) {
+    mInOwnPrint = TRUE;
+    mT3Count++;
+    Print (L"[CPY%d] sz=%lx\n", mT3Count, Length);
+    mInOwnPrint = FALSE;
+  }
+  mOrigCopyMem (Destination, Source, Length);
+}
+
+STATIC
+VOID
+EFIAPI
+HookSetMem (
+  IN VOID   *Buffer,
+  IN UINTN  Size,
+  IN UINT8  Value
+  )
+{
+  if (mInBootAa64 && !mInOwnPrint && (mRbCount >= 4) && (mT3Count < 10)) {
+    mInOwnPrint = TRUE;
+    mT3Count++;
+    Print (L"[SET%d] sz=%lx\n", mT3Count, Size);
+    mInOwnPrint = FALSE;
+  }
+  mOrigSetMem (Buffer, Size, Value);
 }
 
 STATIC
@@ -1591,6 +1700,30 @@ TryBootWindowsFromFs (
       if (mOrigStartImage == NULL) {
         mOrigStartImage = gBS->StartImage;
         gBS->StartImage = HookStartImage;
+      }
+      if (mOrigRaiseTpl == NULL) {
+        mOrigRaiseTpl = gBS->RaiseTPL;
+        gBS->RaiseTPL = HookRaiseTpl;
+      }
+      if (mOrigSetTimer == NULL) {
+        mOrigSetTimer = gBS->SetTimer;
+        gBS->SetTimer = HookSetTimer;
+      }
+      if (mOrigCloseEvent == NULL) {
+        mOrigCloseEvent = gBS->CloseEvent;
+        gBS->CloseEvent = HookCloseEvent;
+      }
+      if (mOrigSignalEvent == NULL) {
+        mOrigSignalEvent = gBS->SignalEvent;
+        gBS->SignalEvent = HookSignalEvent;
+      }
+      if (mOrigCopyMem == NULL) {
+        mOrigCopyMem = gBS->CopyMem;
+        gBS->CopyMem = HookCopyMem;
+      }
+      if (mOrigSetMem == NULL) {
+        mOrigSetMem = gBS->SetMem;
+        gBS->SetMem = HookSetMem;
       }
       mInBootAa64  = TRUE;
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
