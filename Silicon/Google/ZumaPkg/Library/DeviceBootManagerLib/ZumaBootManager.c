@@ -920,6 +920,7 @@ ZumaBootExc (
   BmDrawHex64 (15, LrRva, 0xFF00FFFFU); // Row 15: CYAN    = LR RVA
   BmDrawHex64 (16, Elr,   0xFFFF8000U); // Row 16: ORANGE  = raw ELR_EL2
   BmDrawHex64 (17, 0xB0070000B0070000ULL, 0xFFFF00FFU);
+  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) {
     __asm__ volatile ("wfi");
   }
@@ -1002,33 +1003,6 @@ SilentBlockRead (
     BmDrawHex64 (17, (UINT64)St, 0xFFFF0000U); // RED: ReadBlocks error!
   } else {
     BmDrawHex64 (17, BufferSize, 0xFF00FFFFU); // CYAN: last BufferSize
-  }
-  if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
-    EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
-    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x22F478U);
-    UINT8                  *P2  = (UINT8 *)(UINTN)(mBootAa64Base + 0x03132CU);
-    UINT8                  *P3  = (UINT8 *)(UINTN)(mBootAa64Base + 0x031394U);
-    UINTN                  Off;
-    if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
-      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
-      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P2 & ~0xFFFULL, 4096, 0);
-    }
-    WriteBootExcStub (P1, (UINT64)(UINTN)ZumaBootExc);
-    WriteBootExcStub (P2, (UINT64)(UINTN)ZumaBootExc);
-    WriteBootExcStub (P3, (UINT64)(UINTN)ZumaBootExc);
-    for (Off = 0; Off < 64; Off += 64) {
-      __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
-      __asm__ volatile ("dc cvau, %0" :: "r" (P2 + Off) : "memory");
-      __asm__ volatile ("dc cvau, %0" :: "r" (P3 + Off) : "memory");
-    }
-    __asm__ volatile ("dsb ish" ::: "memory");
-    for (Off = 0; Off < 64; Off += 64) {
-      __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
-      __asm__ volatile ("ic ivau, %0" :: "r" (P2 + Off) : "memory");
-      __asm__ volatile ("ic ivau, %0" :: "r" (P3 + Off) : "memory");
-    }
-    __asm__ volatile ("dsb ish; isb" ::: "memory");
-    BmBar (12, 0xFFFFFF00U); // YELLOW: armed post-RB4 probes on 0x22F478/0x3132C/0x31394
   }
   return St;
 }
@@ -1826,21 +1800,26 @@ TryBootWindowsFromFs (
           Print (L"    [IMG] base=%lx sz=%lx\n", mBootAa64Base, mBootAa64Size);
         }
         RecordLoadedModules ();
-        if ((mBootAa64Base != 0) && (mBootAa64Size > 0x30800)) {
-          UINT8  *BootVbar = (UINT8 *)(UINTN)(mBootAa64Base + 0x30000);
+        if ((mBootAa64Base != 0) && (mBootAa64Size > 0x32000)) {
+          UINT8  *BootVbar  = (UINT8 *)(UINTN)(mBootAa64Base + 0x30000);
+          UINT8  *BootVbar2 = (UINT8 *)(UINTN)(mBootAa64Base + 0x31800);
           UINTN  Off;
           if (Cpu != NULL) {
             Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)BootVbar, 4096, 0);
+            Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)BootVbar2, 4096, 0);
           }
           for (Off = 0; Off < 0x800; Off += 0x80) {
             WriteBootExcStub (BootVbar + Off, (UINT64)(UINTN)ZumaBootExc);
+            WriteBootExcStub (BootVbar2 + Off, (UINT64)(UINTN)ZumaBootExc);
           }
           for (Off = 0; Off < 0x800; Off += 64) {
             __asm__ volatile ("dc cvau, %0" :: "r" (BootVbar + Off) : "memory");
+            __asm__ volatile ("dc cvau, %0" :: "r" (BootVbar2 + Off) : "memory");
           }
           __asm__ volatile ("dsb ish" ::: "memory");
           for (Off = 0; Off < 0x800; Off += 64) {
             __asm__ volatile ("ic ivau, %0" :: "r" (BootVbar + Off) : "memory");
+            __asm__ volatile ("ic ivau, %0" :: "r" (BootVbar2 + Off) : "memory");
           }
           __asm__ volatile ("dsb ish; isb" ::: "memory");
         }
