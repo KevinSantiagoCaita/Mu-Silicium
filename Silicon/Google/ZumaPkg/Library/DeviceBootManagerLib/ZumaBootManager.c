@@ -926,6 +926,12 @@ ZumaBootExc (
   }
 }
 
+STATIC VOID EFIAPI ZumaHit1 (VOID) { BmBar (13, 0xFFFF00FFU); BmDrawHex64 (12, 0x000000000005CF80ULL, 0xFFFFFFFFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+STATIC VOID EFIAPI ZumaHit2 (VOID) { BmBar (13, 0xFF00FF00U); BmDrawHex64 (12, 0x000000000006BC28ULL, 0xFF00FF00U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+STATIC VOID EFIAPI ZumaHit3 (VOID) { BmBar (13, 0xFF00FFFFU); BmDrawHex64 (12, 0x000000000006E480ULL, 0xFF00FFFFU); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+STATIC VOID EFIAPI ZumaHit4 (VOID) { BmBar (13, 0xFFFF8000U); BmDrawHex64 (12, 0x0000000000079C88ULL, 0xFFFF8000U); __asm__ volatile ("msr daifset, #0xf" ::: "memory"); while (TRUE) { __asm__ volatile ("wfi"); } }
+
+#if 0
 STATIC
 VOID
 EFIAPI
@@ -987,6 +993,7 @@ WriteBootExcStubSp (
   Code[7] = 0xD503201FU; // nop
   *Lit    = FnAddr;
 }
+#endif
 
 STATIC
 VOID
@@ -1068,18 +1075,33 @@ SilentBlockRead (
   }
   if (mInBootAa64 && (mSilentRbCount == 4) && (mBootAa64Base != 0)) {
     EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
-    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x22F1A8U);
+    UINT8                  *P1  = (UINT8 *)(UINTN)(mBootAa64Base + 0x05CF80U);
+    UINT8                  *P2  = (UINT8 *)(UINTN)(mBootAa64Base + 0x06BC28U);
+    UINT8                  *P3  = (UINT8 *)(UINTN)(mBootAa64Base + 0x06E480U);
+    UINT8                  *P4  = (UINT8 *)(UINTN)(mBootAa64Base + 0x079C88U);
     UINTN                  Off;
     if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
       Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P1 & ~0xFFFULL, 4096, 0);
+      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P2 & ~0xFFFULL, 4096, 0);
+      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P3 & ~0xFFFULL, 4096, 0);
+      Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(UINTN)P4 & ~0xFFFULL, 4096, 0);
     }
-    WriteBootExcStubSp (P1, (UINT64)(UINTN)ZumaBootExc4);
+    WriteBootExcStub (P1, (UINT64)(UINTN)ZumaHit1);
+    WriteBootExcStub (P2, (UINT64)(UINTN)ZumaHit2);
+    WriteBootExcStub (P3, (UINT64)(UINTN)ZumaHit3);
+    WriteBootExcStub (P4, (UINT64)(UINTN)ZumaHit4);
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
+      __asm__ volatile ("dc cvau, %0" :: "r" (P2 + Off) : "memory");
+      __asm__ volatile ("dc cvau, %0" :: "r" (P3 + Off) : "memory");
+      __asm__ volatile ("dc cvau, %0" :: "r" (P4 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish" ::: "memory");
     for (Off = 0; Off < 64; Off += 64) {
       __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
+      __asm__ volatile ("ic ivau, %0" :: "r" (P2 + Off) : "memory");
+      __asm__ volatile ("ic ivau, %0" :: "r" (P3 + Off) : "memory");
+      __asm__ volatile ("ic ivau, %0" :: "r" (P4 + Off) : "memory");
     }
     __asm__ volatile ("dsb ish; isb" ::: "memory");
     BmBar (12, 0xFFFFFF00U); // YELLOW: armed exit probe at 0x22F634
