@@ -1053,13 +1053,15 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
     "mov %5, x30\n"
     : "=r" (Code), "=r" (P1), "=r" (P2), "=r" (P3), "=r" (P4), "=r" (Lr)
     );
+  (VOID)P3;
+  (VOID)P4;
   BmBar (13, 0xFFFF0000U); // RED: ntoskrnl hit KeBugCheckEx!
-  BmDrawHex64 (12, Code,              0xFFFF0000U); // RED:     BugCheckCode
+  BmDrawHex64 (12, Code,              0xFFFF0000U); // RED:     BugCheckCode / Status
   BmDrawHex64 (13, P1,                0xFFFFFFFFU); // WHITE:   P1
   BmDrawHex64 (14, P2,                0xFF00FF00U); // GREEN:   P2
-  BmDrawHex64 (15, P3,                0xFFFFFF00U); // YELLOW:  P3
-  BmDrawHex64 (16, P4,                0xFF00FFFFU); // CYAN:    P4
-  BmDrawHex64 (17, Lr - mKernelBase,  0xFFFF00FFU); // MAGENTA: Caller RVA
+  BmDrawHex64 (15, mKernelBase,       0xFFFFFF00U); // YELLOW:  mKernelBase
+  BmDrawHex64 (16, Lr,                0xFF00FFFFU); // CYAN:    raw caller LR
+  BmDrawHex64 (17, Lr - mKernelBase,  0xFFFF00FFU); // MAGENTA: caller RVA
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
@@ -1102,6 +1104,31 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
     BmBar (10, 0xFFFF8000U); // ORANGE: KeBugCheckEx hooked!
   } else {
     BmBar (10, 0xFFFF00FFU); // MAGENTA: AT S1E1R failed for KeBugCheckEx
+  }
+
+  {
+    UINT64  DbgBreakVa = mKernelBase + 0x201370ULL;
+    UINT64  Par2;
+    __asm__ volatile (
+      "at s1e1r, %1\n"
+      "isb\n"
+      "mrs %0, par_el1\n"
+      : "=r" (Par2)
+      : "r" (DbgBreakVa)
+      : "memory"
+      );
+    if ((Par2 & 1ULL) == 0) {
+      UINT64           DbgBreakPa = (Par2 & 0x0000FFFFFFFFF000ULL) | (DbgBreakVa & 0xFFFULL);
+      volatile UINT32  *Insn      = (volatile UINT32 *)(UINTN)DbgBreakPa;
+      if (*Insn == 0xD43E0000U) {
+        *Insn = 0x14016F60U; // b +0x5BD80 (0x201370 -> 0x25D0F0 KeBugCheckEx)
+        __asm__ volatile ("dc civac, %0" :: "r" (Insn) : "memory");
+        __asm__ volatile ("dsb sy" ::: "memory");
+        __asm__ volatile ("ic ivau, %0" :: "r" (Insn) : "memory");
+        __asm__ volatile ("dsb ish; isb" ::: "memory");
+        BmBar (11, 0xFFFFFFFFU); // WHITE: DbgBreakPointWithStatus redirected!
+      }
+    }
   }
 
   __asm__ volatile (
