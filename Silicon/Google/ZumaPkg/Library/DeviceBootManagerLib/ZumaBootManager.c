@@ -1055,13 +1055,35 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
     );
   (VOID)P3;
   (VOID)P4;
-  BmBar (13, 0xFFFF0000U); // RED: ntoskrnl hit KeBugCheckEx!
-  BmDrawHex64 (12, Code,              0xFFFF0000U); // RED:     BugCheckCode / Status
-  BmDrawHex64 (13, P1,                0xFFFFFFFFU); // WHITE:   P1
-  BmDrawHex64 (14, P2,                0xFF00FF00U); // GREEN:   P2
-  BmDrawHex64 (15, mKernelBase,       0xFFFFFF00U); // YELLOW:  mKernelBase
-  BmDrawHex64 (16, Lr,                0xFF00FFFFU); // CYAN:    raw caller LR
-  BmDrawHex64 (17, Lr - mKernelBase,  0xFFFF00FFU); // MAGENTA: caller RVA
+  BmBar (13, 0xFFFF0000U); // RED: ntoskrnl hit KeBugCheckEx / DbgBreakPointWithStatus!
+  {
+    UINT64  BcDataVa = mKernelBase + 0xDBA5E0ULL;
+    UINT64  Par;
+    __asm__ volatile (
+      "at s1e1r, %1\n"
+      "isb\n"
+      "mrs %0, par_el1\n"
+      : "=r" (Par)
+      : "r" (BcDataVa)
+      : "memory"
+      );
+    if ((Par & 1ULL) == 0) {
+      volatile UINT64  *Bc = (volatile UINT64 *)(UINTN)((Par & 0x0000FFFFFFFFF000ULL) | (BcDataVa & 0xFFFULL));
+      BmDrawHex64 (12, Bc[0], 0xFFFF0000U); // RED:     real BugCheckCode
+      BmDrawHex64 (13, Bc[1], 0xFFFFFFFFU); // WHITE:   P1
+      BmDrawHex64 (14, Bc[2], 0xFF00FF00U); // GREEN:   P2
+      BmDrawHex64 (15, Bc[3], 0xFFFFFF00U); // YELLOW:  P3
+      BmDrawHex64 (16, Bc[4], 0xFF00FFFFU); // CYAN:    P4
+      BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
+    } else {
+      BmDrawHex64 (12, Code,              0xFFFF0000U);
+      BmDrawHex64 (13, P1,                0xFFFFFFFFU);
+      BmDrawHex64 (14, P2,                0xFF00FF00U);
+      BmDrawHex64 (15, mKernelBase,       0xFFFFFF00U);
+      BmDrawHex64 (16, Par,               0xFF00FFFFU);
+      BmDrawHex64 (17, Lr - mKernelBase,  0xFFFF00FFU);
+    }
+  }
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
