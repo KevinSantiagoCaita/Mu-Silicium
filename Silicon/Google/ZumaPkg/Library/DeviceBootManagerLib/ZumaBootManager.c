@@ -1061,6 +1061,7 @@ STATIC BOOLEAN ZumaVaToPa (UINT64 Va, UINT64 *PaOut) {
   return TRUE;
 }
 
+#if 0
 STATIC UINT64 ZumaPackUtf16As8Ascii (UINT64 BufVa, UINTN StartChar) {
   UINT64  Out = 0;
   UINTN   k;
@@ -1082,6 +1083,7 @@ STATIC UINT64 ZumaPackUtf16As8Ascii (UINT64 BufVa, UINTN StartChar) {
   }
   return Out;
 }
+#endif
 
 STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
   UINT64  Code, P1, P2, P3, P4, Lr;
@@ -1118,29 +1120,20 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
         BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
       } else {
         BOOLEAN  DumpedCtx = FALSE;
-        UINT64   P2Pa;
-        if ((Code == 0x1D5ULL) && ZumaVaToPa (P2, &P2Pa)) {
-          volatile UINT64  *Ctx      = (volatile UINT64 *)(UINTN)P2Pa;
-          UINT64           DevNodeVa = Ctx[7];
-          UINT64           DevObjVa  = Ctx[8];
-          UINT64           InstBufVa = 0;
-          UINT64           DrvBufVa  = 0;
-          UINT64           Pa;
-          if (ZumaVaToPa (DevNodeVa + 0x40ULL, &Pa)) {
-            InstBufVa = *(volatile UINT64 *)(UINTN)Pa;
-          }
-          if (ZumaVaToPa (DevObjVa + 0x08ULL, &Pa)) {
-            UINT64  DrvObjVa = *(volatile UINT64 *)(UINTN)Pa;
-            if (ZumaVaToPa (DrvObjVa + 0x40ULL, &Pa)) {
-              DrvBufVa = *(volatile UINT64 *)(UINTN)Pa;
-            }
-          }
-          BmDrawHex64 (12, ZumaPackUtf16As8Ascii (InstBufVa, 0),  0xFFFF0000U); // RED:     InstancePath[0..7]
-          BmDrawHex64 (13, ZumaPackUtf16As8Ascii (InstBufVa, 8),  0xFFFFFFFFU); // WHITE:   InstancePath[8..15]
-          BmDrawHex64 (14, ZumaPackUtf16As8Ascii (InstBufVa, 16), 0xFF00FF00U); // GREEN:   InstancePath[16..23]
-          BmDrawHex64 (15, ZumaPackUtf16As8Ascii (DrvBufVa,  0),  0xFFFFFF00U); // YELLOW:  DriverName[0..7]
-          BmDrawHex64 (16, ZumaPackUtf16As8Ascii (DrvBufVa,  8),  0xFF00FFFFU); // CYAN:    DriverName[8..15]
-          BmDrawHex64 (17, ZumaPackUtf16As8Ascii (DrvBufVa,  16), 0xFFFF00FFU); // MAGENTA: DriverName[16..23]
+        if (Code == 0x1D5ULL) {
+          UINT64  Kpcr = 0, CurThr = 0, IdleThr = 0, ActThr = 0, EvtThr = 0, TrapFr = 0, Pa;
+          __asm__ volatile ("mrs %0, tpidr_el1" : "=r" (Kpcr));
+          if (ZumaVaToPa (Kpcr + 0x988ULL, &Pa)) { CurThr  = *(volatile UINT64 *)(UINTN)Pa; }
+          if (ZumaVaToPa (Kpcr + 0x998ULL, &Pa)) { IdleThr = *(volatile UINT64 *)(UINTN)Pa; }
+          if (ZumaVaToPa (mKernelBase + 0xC561E8ULL, &Pa)) { ActThr = *(volatile UINT64 *)(UINTN)Pa; }
+          if (ZumaVaToPa (mKernelBase + 0xC561F0ULL, &Pa)) { EvtThr = *(volatile UINT64 *)(UINTN)Pa; }
+          if (ZumaVaToPa (CurThr + 0x90ULL, &Pa)) { TrapFr = *(volatile UINT64 *)(UINTN)Pa; }
+          BmDrawHex64 (12, CurThr,      0xFFFF0000U); // RED:     KPRCB->CurrentThread
+          BmDrawHex64 (13, IdleThr,     0xFFFFFFFFU); // WHITE:   KPRCB->IdleThread
+          BmDrawHex64 (14, ActThr,      0xFF00FF00U); // GREEN:   PnpDeviceActionThread
+          BmDrawHex64 (15, EvtThr,      0xFFFFFF00U); // YELLOW:  PnpDeviceEventThread
+          BmDrawHex64 (16, TrapFr,      0xFF00FFFFU); // CYAN:    CurrentThread->TrapFrame
+          BmDrawHex64 (17, mKernelBase, 0xFFFF00FFU); // MAGENTA: mKernelBase
           DumpedCtx = TRUE;
         }
         if (!DumpedCtx) {
