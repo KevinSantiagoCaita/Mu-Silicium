@@ -1121,19 +1121,33 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
       } else {
         BOOLEAN  DumpedCtx = FALSE;
         if (Code == 0x1D5ULL) {
-          UINT64  Kpcr = 0, CurThr = 0, IdleThr = 0, ActThr = 0, EvtThr = 0, TrapFr = 0, Pa;
-          __asm__ volatile ("mrs %0, tpidr_el1" : "=r" (Kpcr));
-          if (ZumaVaToPa (Kpcr + 0x988ULL, &Pa)) { CurThr  = *(volatile UINT64 *)(UINTN)Pa; }
-          if (ZumaVaToPa (Kpcr + 0x998ULL, &Pa)) { IdleThr = *(volatile UINT64 *)(UINTN)Pa; }
-          if (ZumaVaToPa (mKernelBase + 0xC561E8ULL, &Pa)) { ActThr = *(volatile UINT64 *)(UINTN)Pa; }
-          if (ZumaVaToPa (mKernelBase + 0xC561F0ULL, &Pa)) { EvtThr = *(volatile UINT64 *)(UINTN)Pa; }
-          if (ZumaVaToPa (CurThr + 0x90ULL, &Pa)) { TrapFr = *(volatile UINT64 *)(UINTN)Pa; }
-          BmDrawHex64 (12, CurThr,      0xFFFF0000U); // RED:     KPRCB->CurrentThread
-          BmDrawHex64 (13, IdleThr,     0xFFFFFFFFU); // WHITE:   KPRCB->IdleThread
-          BmDrawHex64 (14, ActThr,      0xFF00FF00U); // GREEN:   PnpDeviceActionThread
-          BmDrawHex64 (15, EvtThr,      0xFFFFFF00U); // YELLOW:  PnpDeviceEventThread
-          BmDrawHex64 (16, TrapFr,      0xFF00FFFFU); // CYAN:    CurrentThread->TrapFrame
-          BmDrawHex64 (17, mKernelBase, 0xFFFF00FFU); // MAGENTA: mKernelBase
+          UINT64  MyFp = (UINT64)(UINTN)__builtin_frame_address (0);
+          UINT64  Fp   = *(volatile UINT64 *)(UINTN)MyFp; // saved EL1 x29 from PnpWatchdogBugcheck
+          UINT64  Frames[24];
+          UINTN   Count = 0;
+          UINT64  Pa;
+          UINTN   Base;
+          while ((Count < 24) && ((Fp & 7ULL) == 0) && (Fp >= 0xFFFF800000000000ULL) && ZumaVaToPa (Fp, &Pa)) {
+            volatile UINT64  *Rec    = (volatile UINT64 *)(UINTN)Pa;
+            UINT64           NextFp  = Rec[0];
+            UINT64           RetAddr = Rec[1] | 0xFFFF000000000000ULL; // strip PAC tag (canonical kernel VA)
+            Frames[Count++] = RetAddr;
+            if (NextFp <= Fp) {
+              break;
+            }
+            Fp = NextFp;
+          }
+          Base = (Count > 6) ? (Count - 6) : 0;
+          // If Count >= 10, start at frame 4 (skipping PnpWatchdog..KiRetireDpcList) so we see the interrupted PC + callers
+          if (Count >= 10) {
+            Base = 4;
+          }
+          BmDrawHex64 (12, (Base + 0 < Count) ? Frames[Base + 0] : Count,       0xFFFF0000U); // RED:     Frame[Base+0]
+          BmDrawHex64 (13, (Base + 1 < Count) ? Frames[Base + 1] : mKernelBase, 0xFFFFFFFFU); // WHITE:   Frame[Base+1]
+          BmDrawHex64 (14, (Base + 2 < Count) ? Frames[Base + 2] : 0,           0xFF00FF00U); // GREEN:   Frame[Base+2]
+          BmDrawHex64 (15, (Base + 3 < Count) ? Frames[Base + 3] : 0,           0xFFFFFF00U); // YELLOW:  Frame[Base+3]
+          BmDrawHex64 (16, (Base + 4 < Count) ? Frames[Base + 4] : 0,           0xFF00FFFFU); // CYAN:    Frame[Base+4]
+          BmDrawHex64 (17, mKernelBase | (UINT64)Count,                         0xFFFF00FFU); // MAGENTA: mKernelBase | Count
           DumpedCtx = TRUE;
         }
         if (!DumpedCtx) {
