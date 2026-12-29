@@ -1053,11 +1053,6 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
     "mov %5, x30\n"
     : "=r" (Code), "=r" (P1), "=r" (P2), "=r" (P3), "=r" (P4), "=r" (Lr)
     );
-  (VOID)P1;
-  (VOID)P2;
-  (VOID)P3;
-  (VOID)P4;
-  (VOID)Lr;
   BmBar (13, 0xFFFF0000U); // RED: ntoskrnl hit KeBugCheckEx / DbgBreakPointWithStatus!
   {
     UINT64  BcDataVa = mKernelBase + 0xDBA5E0ULL;
@@ -1072,12 +1067,21 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
       );
     if ((Par & 1ULL) == 0) {
       volatile UINT64  *Bc = (volatile UINT64 *)(UINTN)((Par & 0x0000FFFFFFFFF000ULL) | (BcDataVa & 0xFFFULL));
-      BmDrawHex64 (12, Bc[0], 0xFFFF0000U); // RED:     real BugCheckCode
-      BmDrawHex64 (13, Bc[1], 0xFFFFFFFFU); // WHITE:   P1
-      BmDrawHex64 (14, Bc[2], 0xFF00FF00U); // GREEN:   P2
-      BmDrawHex64 (15, Bc[3], 0xFFFFFF00U); // YELLOW:  P3
-      BmDrawHex64 (16, Bc[4], 0xFF00FFFFU); // CYAN:    P4
-      BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
+      if (Bc[0] != 0) {
+        BmDrawHex64 (12, Bc[0], 0xFFFF0000U); // RED:     KiBugCheckData[0]
+        BmDrawHex64 (13, Bc[1], 0xFFFFFFFFU); // WHITE:   KiBugCheckData[1]
+        BmDrawHex64 (14, Bc[2], 0xFF00FF00U); // GREEN:   KiBugCheckData[2]
+        BmDrawHex64 (15, Bc[3], 0xFFFFFF00U); // YELLOW:  KiBugCheckData[3]
+        BmDrawHex64 (16, Bc[4], 0xFF00FFFFU); // CYAN:    KiBugCheckData[4]
+        BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
+      } else {
+        BmDrawHex64 (12, Code,  0xFFFF0000U); // RED:     direct KeBugCheckEx Code
+        BmDrawHex64 (13, P1,    0xFFFFFFFFU); // WHITE:   direct P1 (for 0x1D5: 4 UTF-16LE chars of hung driver!)
+        BmDrawHex64 (14, P2,    0xFF00FF00U); // GREEN:   direct P2
+        BmDrawHex64 (15, P3,    0xFFFFFF00U); // YELLOW:  direct P3
+        BmDrawHex64 (16, P4,    0xFF00FFFFU); // CYAN:    direct P4
+        BmDrawHex64 (17, Lr,    0xFFFF00FFU); // MAGENTA: caller LR
+      }
     } else {
       BmDrawHex64 (12, Code,        0xFFFF0000U);
       BmDrawHex64 (13, mKernelBase, 0xFFFFFFFFU);
