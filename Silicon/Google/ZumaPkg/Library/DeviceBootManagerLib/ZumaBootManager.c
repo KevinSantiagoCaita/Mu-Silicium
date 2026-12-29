@@ -1108,11 +1108,13 @@ STATIC VOID EFIAPI ZumaSErrorProbe (VOID) {
 }
 #endif
 
+#if 0
 STATIC VOID EFIAPI ZumaInbvHit (VOID) {
   BmBar (13, 0xFFFFFF00U); // YELLOW: ntoskrnl reached end of Phase 0 (0xA5F974)!
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
+#endif
 
 STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   UINT64  LoaderBlock;
@@ -1203,6 +1205,7 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
     }
   }
 
+#if 0
   {
     UINT64  KiVa = mKernelBase + 0xA5F960ULL;
     UINT64  Par3;
@@ -1228,6 +1231,7 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
       __asm__ volatile ("dsb ish; isb" ::: "memory");
     }
   }
+#endif
 
   {
     UINT64  VbarEl2, Hcr;
