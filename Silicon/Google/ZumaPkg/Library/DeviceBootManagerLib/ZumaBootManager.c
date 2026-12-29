@@ -1075,12 +1075,37 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
         BmDrawHex64 (16, Bc[4], 0xFF00FFFFU); // CYAN:    KiBugCheckData[4]
         BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
       } else {
-        BmDrawHex64 (12, Code,  0xFFFF0000U); // RED:     direct KeBugCheckEx Code
-        BmDrawHex64 (13, P1,    0xFFFFFFFFU); // WHITE:   direct P1 (for 0x1D5: 4 UTF-16LE chars of hung driver!)
-        BmDrawHex64 (14, P2,    0xFF00FF00U); // GREEN:   direct P2
-        BmDrawHex64 (15, P3,    0xFFFFFF00U); // YELLOW:  direct P3
-        BmDrawHex64 (16, P4,    0xFF00FFFFU); // CYAN:    direct P4
-        BmDrawHex64 (17, Lr,    0xFFFF00FFU); // MAGENTA: caller LR
+        BOOLEAN  DumpedCtx = FALSE;
+        if ((Code == 0x1D5ULL) && (P2 != 0)) {
+          UINT64  ParP2;
+          __asm__ volatile (
+            "at s1e1r, %1\n"
+            "isb\n"
+            "mrs %0, par_el1\n"
+            : "=r" (ParP2)
+            : "r" (P2)
+            : "memory"
+            );
+          if ((ParP2 & 1ULL) == 0) {
+            UINT64           P2Pa = (ParP2 & 0x0000FFFFFFFFF000ULL) | (P2 & 0xFFFULL);
+            volatile UINT64  *Ctx = (volatile UINT64 *)(UINTN)P2Pa;
+            BmDrawHex64 (12, Code,   0xFFFF0000U); // RED:     0x1D5
+            BmDrawHex64 (13, Ctx[1], 0xFFFFFFFFU); // WHITE:   P2+0x08 (WatchdogType 1..5)
+            BmDrawHex64 (14, Ctx[7], 0xFF00FF00U); // GREEN:   P2+0x38 (x19 DevObj/DrvObj)
+            BmDrawHex64 (15, Ctx[8], 0xFFFFFF00U); // YELLOW:  P2+0x40 (KTHREAD / DevNode)
+            BmDrawHex64 (16, Ctx[9], 0xFF00FFFFU); // CYAN:    P2+0x48 (extra context)
+            BmDrawHex64 (17, P4,     0xFFFF00FFU); // MAGENTA: elapsed ms
+            DumpedCtx = TRUE;
+          }
+        }
+        if (!DumpedCtx) {
+          BmDrawHex64 (12, Code,  0xFFFF0000U); // RED:     direct KeBugCheckEx Code
+          BmDrawHex64 (13, P1,    0xFFFFFFFFU); // WHITE:   direct P1 (for 0x1D5: 4 UTF-16LE chars of hung driver!)
+          BmDrawHex64 (14, P2,    0xFF00FF00U); // GREEN:   direct P2
+          BmDrawHex64 (15, P3,    0xFFFFFF00U); // YELLOW:  direct P3
+          BmDrawHex64 (16, P4,    0xFF00FFFFU); // CYAN:    direct P4
+          BmDrawHex64 (17, Lr,    0xFFFF00FFU); // MAGENTA: caller LR
+        }
       }
     } else {
       BmDrawHex64 (12, Code,        0xFFFF0000U);
@@ -1205,6 +1230,28 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
         __asm__ volatile ("dsb sy" ::: "memory");
         __asm__ volatile ("ic ivau, %0" :: "r" (Insn) : "memory");
         __asm__ volatile ("dsb ish; isb" ::: "memory");
+      }
+    }
+  }
+
+  {
+    UINT64  WdVa = mKernelBase + 0xB0B250ULL;
+    UINT64  ParWd;
+    __asm__ volatile (
+      "at s1e1r, %1\n"
+      "isb\n"
+      "mrs %0, par_el1\n"
+      : "=r" (ParWd)
+      : "r" (WdVa)
+      : "memory"
+      );
+    if ((ParWd & 1ULL) == 0) {
+      UINT64           WdPa = (ParWd & 0x0000FFFFFFFFF000ULL) | (WdVa & 0xFFFULL);
+      volatile UINT32  *Val = (volatile UINT32 *)(UINTN)WdPa;
+      if (*Val == 0x00057E40U) {
+        *Val = 0x00007530U; // 30s PnP watchdog timeout (temp debug)
+        __asm__ volatile ("dc civac, %0" :: "r" (Val) : "memory");
+        __asm__ volatile ("dsb sy" ::: "memory");
       }
     }
   }
