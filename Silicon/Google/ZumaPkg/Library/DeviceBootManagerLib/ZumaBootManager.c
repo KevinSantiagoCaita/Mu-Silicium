@@ -1109,16 +1109,7 @@ STATIC VOID EFIAPI ZumaSErrorProbe (VOID) {
 #endif
 
 STATIC VOID EFIAPI ZumaInbvHit (VOID) {
-  UINT64  Phase, Lr;
-
-  __asm__ volatile (
-    "mov %0, x10\n"
-    "mov %1, x30\n"
-    : "=r" (Phase), "=r" (Lr)
-    );
-  BmBar (13, 0xFFFFFF00U); // YELLOW: ntoskrnl reached KiSystemStartup (0xA5F7A0)!
-  BmDrawHex64 (12, Phase,            0xFFFFFF00U); // YELLOW: Phase / x0
-  BmDrawHex64 (13, Lr - mKernelBase, 0xFF00FFFFU); // CYAN:   Caller RVA
+  BmBar (13, 0xFFFFFF00U); // YELLOW: ntoskrnl reached end of Phase 0 (0xA5F974)!
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
@@ -1189,7 +1180,7 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   }
 
   {
-    UINT64  KiVa = mKernelBase + 0xA5F7A0ULL;
+    UINT64  KiVa = mKernelBase + 0xA5F974ULL;
     UINT64  Par3;
     __asm__ volatile (
       "at s1e1r, %1\n"
@@ -1202,7 +1193,7 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
     if ((Par3 & 1ULL) == 0) {
       UINT64  KiPa = (Par3 & 0x0000FFFFFFFFF000ULL) | (KiVa & 0xFFFULL);
       UINTN   Off;
-      WriteBugCheckHvcStub ((UINT8 *)(UINTN)KiPa, (UINT64)(UINTN)ZumaInbvHit);
+      WriteBootExcStub ((UINT8 *)(UINTN)KiPa, (UINT64)(UINTN)ZumaInbvHit);
       for (Off = 0; Off < 128; Off += 64) {
         __asm__ volatile ("dc civac, %0" :: "r" ((UINT8 *)(UINTN)KiPa + Off) : "memory");
       }
