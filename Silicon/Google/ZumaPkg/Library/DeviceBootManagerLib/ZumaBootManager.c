@@ -1170,7 +1170,7 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   }
 
   {
-    UINT64  InbvVa = mKernelBase + 0xA5A000ULL;
+    UINT64  InbvVa = mKernelBase + 0xA5FBF4ULL;
     UINT64  Par3;
     __asm__ volatile (
       "at s1e1r, %1\n"
