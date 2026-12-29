@@ -996,6 +996,9 @@ WriteBootExcStubSp (
 }
 #endif
 
+STATIC UINT64 mWinloadBase = 0;
+
+#if 0
 STATIC
 VOID
 WriteBootExcStub (
@@ -1017,8 +1020,6 @@ WriteBootExcStub (
   *Lit    = FnAddr;
 }
 
-STATIC UINT64 mWinloadBase = 0;
-
 STATIC VOID EFIAPI ZumaWlSmc1 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
   (VOID)C;
   BmBar (13, 0xFFFF0000U); // RED: winload reached 0x7D84 (kernel handoff!)
@@ -1038,6 +1039,7 @@ STATIC VOID EFIAPI ZumaWlSmc2 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
+#endif
 
 #if 0
 STATIC VOID EFIAPI ZumaWlEret (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
@@ -1171,9 +1173,10 @@ HookExitBootServices (
       EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
       mWinloadBase = Lr - 0x196FCULL;
       if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(mWinloadBase + 0x1000ULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x3FA4CULL) & ~0xFFFULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x2BB1CULL) & ~0xFFFULL), 4096, 0);
+        UINT64  MvBase = *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2E1428ULL);
+        if (MvBase != 0) {
+          Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(MvBase & ~0xFFFULL), 4096, 0);
+        }
       }
     }
     if (mOrigGetVariable != NULL) {
@@ -1202,22 +1205,18 @@ HookExitBootServices (
       BmDrawHex64 (15, Pfr1,   0xFF00FFFFU); // CYAN:    ID_AA64PFR1_EL1
       BmDrawHex64 (16, MvBase, 0xFFFF8000U); // ORANGE:  Microvisor base
       BmDrawHex64 (17, MvFlag, 0xFFFF00FFU); // MAGENTA: Microvisor enable flag
-      if (mWinloadBase != 0) {
-        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x3FA4CU); // RED:    after bl 0x3038 in OslArchMicrovisorSetup(1)
-        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BB1CU); // ORANGE: after bl 0x327e8 in 0x2BAA8 case 3
-        UINTN  Off;
-        WriteBootExcStub (P1, (UINT64)(UINTN)ZumaWlSmc1);
-        WriteBootExcStub (P2, (UINT64)(UINTN)ZumaWlSmc2);
-        for (Off = 0; Off < 128; Off += 64) {
-          __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
-          __asm__ volatile ("dc cvau, %0" :: "r" (P2 + Off) : "memory");
+      if (MvBase != 0) {
+        volatile UINT32  *Insn = (volatile UINT32 *)(UINTN)(MvBase + 0x8A8ULL);
+        if (*Insn == 0xD5380406U) {
+          *Insn = 0x1400000EU; // b +0x38 (0x30A8 -> 0x30E0): skip MPAM2_EL2/MPAMHCR_EL2
+          __asm__ volatile ("dc civac, %0" :: "r" (Insn) : "memory");
+          __asm__ volatile ("dsb sy" ::: "memory");
+          __asm__ volatile ("ic ivau, %0" :: "r" (Insn) : "memory");
+          __asm__ volatile ("dsb ish; isb" ::: "memory");
+          BmBar (9, 0xFF00FFFFU); // CYAN: MPAM2_EL2 bypass patched!
+        } else {
+          BmBar (9, 0xFFFF0000U); // RED: unexpected instruction at MvBase+0x8A8
         }
-        __asm__ volatile ("dsb ish" ::: "memory");
-        for (Off = 0; Off < 128; Off += 64) {
-          __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
-          __asm__ volatile ("ic ivau, %0" :: "r" (P2 + Off) : "memory");
-        }
-        __asm__ volatile ("dsb ish; isb" ::: "memory");
       }
     }
   }
