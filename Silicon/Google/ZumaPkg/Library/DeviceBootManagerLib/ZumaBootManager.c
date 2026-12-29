@@ -1180,6 +1180,30 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   }
 
   {
+    UINT64  SveVa = mKernelBase + 0x50ED20ULL;
+    UINT64  ParSve;
+    __asm__ volatile (
+      "at s1e1r, %1\n"
+      "isb\n"
+      "mrs %0, par_el1\n"
+      : "=r" (ParSve)
+      : "r" (SveVa)
+      : "memory"
+      );
+    if ((ParSve & 1ULL) == 0) {
+      UINT64           SvePa = (ParSve & 0x0000FFFFFFFFF000ULL) | (SveVa & 0xFFFULL);
+      volatile UINT32  *Insn = (volatile UINT32 *)(UINTN)SvePa;
+      if (*Insn == 0xD3608D08U) {
+        *Insn = 0xD2800008U; // mov x8, #0 (disable SVE to avoid ZCR_EL1 trap to EL2/EL3)
+        __asm__ volatile ("dc civac, %0" :: "r" (Insn) : "memory");
+        __asm__ volatile ("dsb sy" ::: "memory");
+        __asm__ volatile ("ic ivau, %0" :: "r" (Insn) : "memory");
+        __asm__ volatile ("dsb ish; isb" ::: "memory");
+      }
+    }
+  }
+
+  {
     UINT64  KiVa = mKernelBase + 0xA5F960ULL;
     UINT64  Par3;
     __asm__ volatile (
@@ -1230,6 +1254,16 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
         "isb\n"
         : "=r" (Hcr) :: "memory"
         );
+      {
+        UINT64  Cptr;
+        __asm__ volatile (
+          "mrs %0, cptr_el2\n"
+          "bic %0, %0, #(1 << 8)\n"
+          "msr cptr_el2, %0\n"
+          "isb\n"
+          : "=r" (Cptr) :: "memory"
+          );
+      }
       BmBar (12, 0xFFFF00FFU); // MAGENTA: VBAR_EL2+0x580 patched, launching ntoskrnl!
     }
   }
