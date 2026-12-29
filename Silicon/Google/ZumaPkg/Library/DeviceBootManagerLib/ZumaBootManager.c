@@ -1041,6 +1041,48 @@ WriteBugCheckHvcStub (
   Code[11] = (UINT32)(FnAddr >> 32);
 }
 
+STATIC BOOLEAN ZumaVaToPa (UINT64 Va, UINT64 *PaOut) {
+  UINT64  Par;
+  if (Va == 0) {
+    return FALSE;
+  }
+  __asm__ volatile (
+    "at s1e1r, %1\n"
+    "isb\n"
+    "mrs %0, par_el1\n"
+    : "=r" (Par)
+    : "r" (Va)
+    : "memory"
+    );
+  if ((Par & 1ULL) != 0) {
+    return FALSE;
+  }
+  *PaOut = (Par & 0x0000FFFFFFFFF000ULL) | (Va & 0xFFFULL);
+  return TRUE;
+}
+
+STATIC UINT64 ZumaPackUtf16As8Ascii (UINT64 BufVa, UINTN StartChar) {
+  UINT64  Out = 0;
+  UINTN   k;
+  BOOLEAN Ended = FALSE;
+  for (k = 0; k < 8; k++) {
+    UINT8   Ch8 = 0;
+    UINT64  Pa;
+    if (!Ended && (BufVa != 0) && ZumaVaToPa (BufVa + ((StartChar + k) * 2ULL), &Pa)) {
+      UINT16  Ch = *(volatile UINT16 *)(UINTN)Pa;
+      if (Ch == 0) {
+        Ended = TRUE;
+      } else {
+        Ch8 = (UINT8)(Ch & 0xFFU);
+      }
+    } else {
+      Ended = TRUE;
+    }
+    Out = (Out << 8) | (UINT64)Ch8;
+  }
+  return Out;
+}
+
 STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
   UINT64  Code, P1, P2, P3, P4, Lr;
 
@@ -1076,27 +1118,30 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
         BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
       } else {
         BOOLEAN  DumpedCtx = FALSE;
-        if ((Code == 0x1D5ULL) && (P2 != 0)) {
-          UINT64  ParP2;
-          __asm__ volatile (
-            "at s1e1r, %1\n"
-            "isb\n"
-            "mrs %0, par_el1\n"
-            : "=r" (ParP2)
-            : "r" (P2)
-            : "memory"
-            );
-          if ((ParP2 & 1ULL) == 0) {
-            UINT64           P2Pa = (ParP2 & 0x0000FFFFFFFFF000ULL) | (P2 & 0xFFFULL);
-            volatile UINT64  *Ctx = (volatile UINT64 *)(UINTN)P2Pa;
-            BmDrawHex64 (12, Code,   0xFFFF0000U); // RED:     0x1D5
-            BmDrawHex64 (13, Ctx[1], 0xFFFFFFFFU); // WHITE:   P2+0x08 (WatchdogType 1..5)
-            BmDrawHex64 (14, Ctx[7], 0xFF00FF00U); // GREEN:   P2+0x38 (x19 DevObj/DrvObj)
-            BmDrawHex64 (15, Ctx[8], 0xFFFFFF00U); // YELLOW:  P2+0x40 (KTHREAD / DevNode)
-            BmDrawHex64 (16, Ctx[9], 0xFF00FFFFU); // CYAN:    P2+0x48 (extra context)
-            BmDrawHex64 (17, P4,     0xFFFF00FFU); // MAGENTA: elapsed ms
-            DumpedCtx = TRUE;
+        UINT64   P2Pa;
+        if ((Code == 0x1D5ULL) && ZumaVaToPa (P2, &P2Pa)) {
+          volatile UINT64  *Ctx      = (volatile UINT64 *)(UINTN)P2Pa;
+          UINT64           DevNodeVa = Ctx[7];
+          UINT64           DevObjVa  = Ctx[8];
+          UINT64           InstBufVa = 0;
+          UINT64           DrvBufVa  = 0;
+          UINT64           Pa;
+          if (ZumaVaToPa (DevNodeVa + 0x40ULL, &Pa)) {
+            InstBufVa = *(volatile UINT64 *)(UINTN)Pa;
           }
+          if (ZumaVaToPa (DevObjVa + 0x08ULL, &Pa)) {
+            UINT64  DrvObjVa = *(volatile UINT64 *)(UINTN)Pa;
+            if (ZumaVaToPa (DrvObjVa + 0x40ULL, &Pa)) {
+              DrvBufVa = *(volatile UINT64 *)(UINTN)Pa;
+            }
+          }
+          BmDrawHex64 (12, ZumaPackUtf16As8Ascii (InstBufVa, 0),  0xFFFF0000U); // RED:     InstancePath[0..7]
+          BmDrawHex64 (13, ZumaPackUtf16As8Ascii (InstBufVa, 8),  0xFFFFFFFFU); // WHITE:   InstancePath[8..15]
+          BmDrawHex64 (14, ZumaPackUtf16As8Ascii (InstBufVa, 16), 0xFF00FF00U); // GREEN:   InstancePath[16..23]
+          BmDrawHex64 (15, ZumaPackUtf16As8Ascii (DrvBufVa,  0),  0xFFFFFF00U); // YELLOW:  DriverName[0..7]
+          BmDrawHex64 (16, ZumaPackUtf16As8Ascii (DrvBufVa,  8),  0xFF00FFFFU); // CYAN:    DriverName[8..15]
+          BmDrawHex64 (17, ZumaPackUtf16As8Ascii (DrvBufVa,  16), 0xFFFF00FFU); // MAGENTA: DriverName[16..23]
+          DumpedCtx = TRUE;
         }
         if (!DumpedCtx) {
           BmDrawHex64 (12, Code,  0xFFFF0000U); // RED:     direct KeBugCheckEx Code
