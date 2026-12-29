@@ -1018,6 +1018,7 @@ WriteBootExcStub (
   Code[7] = (UINT32)(FnAddr >> 32);
 }
 
+#if 0
 STATIC
 VOID
 WriteBugCheckHvcStub (
@@ -1168,6 +1169,7 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
+#endif
 
 #if 0
 STATIC VOID EFIAPI ZumaSErrorProbe (VOID) {
@@ -1200,67 +1202,13 @@ STATIC VOID EFIAPI ZumaInbvHit (VOID) {
 STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   UINT64  LoaderBlock;
   UINT64  KiStartup;
-  UINT64  BugCheckVa;
-  UINT64  Par;
   UINT64  TransferVa;
 
   __asm__ volatile ("mov %0, x26" : "=r" (LoaderBlock));
 
   KiStartup   = *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2FB858ULL);
   mKernelBase = KiStartup - 0xA5F7A0ULL;
-  BugCheckVa  = mKernelBase + 0x25D0F0ULL;
   TransferVa  = mWinloadBase + 0x1080ULL;
-
-  __asm__ volatile (
-    "at s1e1r, %1\n"
-    "isb\n"
-    "mrs %0, par_el1\n"
-    : "=r" (Par)
-    : "r" (BugCheckVa)
-    : "memory"
-    );
-
-  if ((Par & 1ULL) == 0) {
-    UINT64  BugCheckPa = (Par & 0x0000FFFFFFFFF000ULL) | (BugCheckVa & 0xFFFULL);
-    UINTN   Off;
-    WriteBugCheckHvcStub ((UINT8 *)(UINTN)BugCheckPa, (UINT64)(UINTN)ZumaBugCheckHandler);
-    for (Off = 0; Off < 128; Off += 64) {
-      __asm__ volatile ("dc civac, %0" :: "r" ((UINT8 *)(UINTN)BugCheckPa + Off) : "memory");
-    }
-    __asm__ volatile ("dsb sy" ::: "memory");
-    for (Off = 0; Off < 128; Off += 64) {
-      __asm__ volatile ("ic ivau, %0" :: "r" ((UINT8 *)(UINTN)BugCheckPa + Off) : "memory");
-    }
-    __asm__ volatile ("dsb ish; isb" ::: "memory");
-    BmBar (10, 0xFFFF8000U); // ORANGE: KeBugCheckEx hooked!
-  } else {
-    BmBar (10, 0xFFFF00FFU); // MAGENTA: AT S1E1R failed for KeBugCheckEx
-  }
-
-  {
-    UINT64  DbgBreakVa = mKernelBase + 0x201370ULL;
-    UINT64  Par2;
-    __asm__ volatile (
-      "at s1e1r, %1\n"
-      "isb\n"
-      "mrs %0, par_el1\n"
-      : "=r" (Par2)
-      : "r" (DbgBreakVa)
-      : "memory"
-      );
-    if ((Par2 & 1ULL) == 0) {
-      UINT64           DbgBreakPa = (Par2 & 0x0000FFFFFFFFF000ULL) | (DbgBreakVa & 0xFFFULL);
-      volatile UINT32  *Insn      = (volatile UINT32 *)(UINTN)DbgBreakPa;
-      if (*Insn == 0xD43E0000U) {
-        *Insn = 0x14016F60U; // b +0x5BD80 (0x201370 -> 0x25D0F0 KeBugCheckEx)
-        __asm__ volatile ("dc civac, %0" :: "r" (Insn) : "memory");
-        __asm__ volatile ("dsb sy" ::: "memory");
-        __asm__ volatile ("ic ivau, %0" :: "r" (Insn) : "memory");
-        __asm__ volatile ("dsb ish; isb" ::: "memory");
-        BmBar (11, 0xFFFFFFFFU); // WHITE: DbgBreakPointWithStatus redirected!
-      }
-    }
-  }
 
   {
     UINT64  SveVa = mKernelBase + 0x50ED20ULL;
@@ -1285,56 +1233,6 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
       }
     }
   }
-
-  {
-    UINT64  WdVa = mKernelBase + 0xB0B250ULL;
-    UINT64  ParWd;
-    __asm__ volatile (
-      "at s1e1r, %1\n"
-      "isb\n"
-      "mrs %0, par_el1\n"
-      : "=r" (ParWd)
-      : "r" (WdVa)
-      : "memory"
-      );
-    if ((ParWd & 1ULL) == 0) {
-      UINT64           WdPa = (ParWd & 0x0000FFFFFFFFF000ULL) | (WdVa & 0xFFFULL);
-      volatile UINT32  *Val = (volatile UINT32 *)(UINTN)WdPa;
-      if (*Val == 0x00057E40U) {
-        *Val = 0x00007530U; // 30s PnP watchdog timeout (temp debug)
-        __asm__ volatile ("dc civac, %0" :: "r" (Val) : "memory");
-        __asm__ volatile ("dsb sy" ::: "memory");
-      }
-    }
-  }
-
-#if 0
-  {
-    UINT64  KiVa = mKernelBase + 0xA5F960ULL;
-    UINT64  Par3;
-    __asm__ volatile (
-      "at s1e1r, %1\n"
-      "isb\n"
-      "mrs %0, par_el1\n"
-      : "=r" (Par3)
-      : "r" (KiVa)
-      : "memory"
-      );
-    if ((Par3 & 1ULL) == 0) {
-      UINT64  KiPa = (Par3 & 0x0000FFFFFFFFF000ULL) | (KiVa & 0xFFFULL);
-      UINTN   Off;
-      WriteBootExcStub ((UINT8 *)(UINTN)KiPa, (UINT64)(UINTN)ZumaInbvHit);
-      for (Off = 0; Off < 128; Off += 64) {
-        __asm__ volatile ("dc civac, %0" :: "r" ((UINT8 *)(UINTN)KiPa + Off) : "memory");
-      }
-      __asm__ volatile ("dsb sy" ::: "memory");
-      for (Off = 0; Off < 128; Off += 64) {
-        __asm__ volatile ("ic ivau, %0" :: "r" ((UINT8 *)(UINTN)KiPa + Off) : "memory");
-      }
-      __asm__ volatile ("dsb ish; isb" ::: "memory");
-    }
-  }
-#endif
 
   {
     UINT64  VbarEl2, Hcr;
