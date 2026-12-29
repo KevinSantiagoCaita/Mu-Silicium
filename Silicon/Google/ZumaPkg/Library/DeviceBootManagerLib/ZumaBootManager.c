@@ -1007,7 +1007,6 @@ WriteBootExcStub (
   )
 {
   volatile UINT32  *Code = (volatile UINT32 *)Slot;
-  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 24);
 
   Code[0] = 0xD28011E0U; // movz x0, #0x008f
   Code[1] = 0xF2A00020U; // movk x0, #0x0001, lsl #16 (x0 = 0x1008f)
@@ -1015,7 +1014,8 @@ WriteBootExcStub (
   Code[3] = 0xD4000022U; // hvc  #1 (microvisor disables EL2 MMU and br x1!)
   Code[4] = 0x14000000U; // b    .
   Code[5] = 0xD503201FU; // nop
-  *Lit    = FnAddr;
+  Code[6] = (UINT32)(FnAddr & 0xFFFFFFFFULL);
+  Code[7] = (UINT32)(FnAddr >> 32);
 }
 
 STATIC
@@ -1026,7 +1026,6 @@ WriteBugCheckHvcStub (
   )
 {
   volatile UINT32  *Code = (volatile UINT32 *)Slot;
-  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 40);
 
   Code[0] = 0xAA0003EAU; // mov x10, x0 (BugCheckCode)
   Code[1] = 0xAA0103EBU; // mov x11, x1 (P1)
@@ -1038,7 +1037,8 @@ WriteBugCheckHvcStub (
   Code[7] = 0x58000061U; // ldr x1, [pc, #12] -> Slot+40
   Code[8] = 0xD4000022U; // hvc #1
   Code[9] = 0x14000000U; // b .
-  *Lit    = FnAddr;
+  Code[10] = (UINT32)(FnAddr & 0xFFFFFFFFULL);
+  Code[11] = (UINT32)(FnAddr >> 32);
 }
 
 STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
