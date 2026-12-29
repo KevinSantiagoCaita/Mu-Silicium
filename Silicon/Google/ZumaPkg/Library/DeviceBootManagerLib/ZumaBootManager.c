@@ -1006,45 +1006,34 @@ WriteBootExcStub (
   )
 {
   volatile UINT32  *Code = (volatile UINT32 *)Slot;
-  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 32);
+  volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 24);
 
-  Code[0] = 0xAA0003E1U; // mov x1, x0 (original arg0)
-  Code[1] = 0xD5384240U; // mrs x0, CurrentEL (safe at EL1 & EL2!)
-  Code[2] = 0xAA1D03E2U; // mov x2, x29
-  Code[3] = 0xAA1E03E3U; // mov x3, x30
-  Code[4] = 0x58000084U; // ldr x4, [pc, #16] -> Slot+32
-  Code[5] = 0xD63F0080U; // blr x4
-  Code[6] = 0x14000000U; // b .
-  Code[7] = 0xD503201FU; // nop
+  Code[0] = 0xD28011E0U; // movz x0, #0x008f
+  Code[1] = 0xF2A00020U; // movk x0, #0x0001, lsl #16 (x0 = 0x1008f)
+  Code[2] = 0x58000081U; // ldr  x1, [pc, #16] -> Slot+24
+  Code[3] = 0xD4000022U; // hvc  #1 (microvisor disables EL2 MMU and br x1!)
+  Code[4] = 0x14000000U; // b    .
+  Code[5] = 0xD503201FU; // nop
   *Lit    = FnAddr;
 }
 
 STATIC VOID EFIAPI ZumaWlSmc1 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
-  (VOID)C;
+  (VOID)A; (VOID)B; (VOID)C; (VOID)Lr;
   BmBar (13, 0xFFFF0000U); // RED: winload reached 0x7D84 (kernel handoff!)
-  BmDrawHex64 (12, Lr - mWinloadBase, 0xFFFF0000U);
-  BmDrawHex64 (15, A, 0xFF00FFFFU); // CYAN: CurrentEL
-  BmDrawHex64 (16, B, 0xFFFFFFFFU); // WHITE: original x0
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
 STATIC VOID EFIAPI ZumaWlSmc2 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
-  (VOID)C;
+  (VOID)A; (VOID)B; (VOID)C; (VOID)Lr;
   BmBar (13, 0xFFFF8000U); // ORANGE: winload reached 0x1DBC8 (error handler)
-  BmDrawHex64 (12, Lr - mWinloadBase, 0xFFFF8000U);
-  BmDrawHex64 (15, A, 0xFF00FFFFU); // CYAN: CurrentEL
-  BmDrawHex64 (16, B, 0xFFFFFFFFU); // WHITE: original x0
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
 STATIC VOID EFIAPI ZumaWlEret (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
-  (VOID)C;
+  (VOID)A; (VOID)B; (VOID)C; (VOID)Lr;
   BmBar (13, 0xFFFF00FFU); // MAGENTA: winload reached 0x40540 (BlFwReboot)
-  BmDrawHex64 (12, Lr - mWinloadBase, 0xFFFF00FFU);
-  BmDrawHex64 (15, A, 0xFF00FFFFU); // CYAN: CurrentEL
-  BmDrawHex64 (16, B, 0xFFFFFFFFU); // WHITE: original x0
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
