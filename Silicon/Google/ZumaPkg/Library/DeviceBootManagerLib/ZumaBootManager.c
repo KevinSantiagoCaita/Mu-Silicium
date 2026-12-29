@@ -1139,8 +1139,8 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
           }
           Base = (Count > 6) ? (Count - 6) : 0;
           // If Count >= 10, start at frame 4 (skipping PnpWatchdog..KiRetireDpcList) so we see the interrupted PC + callers
-          if (Count >= 10) {
-            Base = 4;
+          if (Count >= 15) {
+            Base = 9;
           }
           BmDrawHex64 (12, (Base + 0 < Count) ? Frames[Base + 0] : Count,       0xFFFF0000U); // RED:     Frame[Base+0]
           BmDrawHex64 (13, (Base + 1 < Count) ? Frames[Base + 1] : mKernelBase, 0xFFFFFFFFU); // WHITE:   Frame[Base+1]
