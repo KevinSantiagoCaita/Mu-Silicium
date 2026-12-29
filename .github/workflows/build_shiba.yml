@@ -38,20 +38,40 @@ jobs:
         if: steps.cache-submodules.outputs.cache-hit != 'true'
         run: git submodule update --init --recursive --depth 1
 
-      - name: Cache pip packages
+      - name: Restore Python venv cache
+        id: cache-venv
         uses: actions/cache@v4
         with:
-          path: ~/.cache/pip
-          key: pip-${{ runner.os }}-${{ hashFiles('pip-requirements.txt') }}
+          path: ~/.mu-venv
+          key: venv-v1-${{ runner.os }}-${{ hashFiles('pip-requirements.txt') }}
 
-      - name: Install minimal build dependencies (no full-upgrade)
+      - name: Restore extdeps cache
+        id: cache-extdeps
+        uses: actions/cache@v4
+        with:
+          path: '**/*_extdep'
+          key: extdeps-v1-${{ hashFiles('.gitmodules', 'Platforms/Google/shibaPkg/DeviceBuild.py') }}
+
+      - name: Install minimal build dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang llvm lld gcc-aarch64-linux-gnu \
-            nasm uuid-dev python3-pip python3-git \
-            mono-devel ca-certificates-mono
-          python3 -m pip install --break-system-packages -q -r pip-requirements.txt
+          PKGS="gcc-aarch64-linux-gnu uuid-dev"
+          for tool in clang llvm-ar lld nasm; do
+            command -v "$tool" >/dev/null 2>&1 || PKGS="$PKGS clang llvm lld nasm"
+          done
+          if [ "${{ steps.cache-extdeps.outputs.cache-hit }}" != "true" ]; then
+            PKGS="$PKGS mono-devel ca-certificates-mono"
+          fi
+          if [ "${{ steps.cache-venv.outputs.cache-hit }}" != "true" ]; then
+            PKGS="$PKGS python3-venv"
+          fi
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 install -y --no-install-recommends $PKGS
+
+      - name: Setup Python venv (only on cache miss)
+        if: steps.cache-venv.outputs.cache-hit != 'true'
+        run: |
+          python3 -m venv ~/.mu-venv
+          ~/.mu-venv/bin/pip install -q --no-cache-dir -r pip-requirements.txt gitpython
 
       - name: Restore incremental Build cache
         uses: actions/cache@v4
@@ -63,30 +83,37 @@ jobs:
 
       - name: Patch XhciDxe to skip HCRST & BiosOwnership (Stage 2w)
         run: |
-          git -C Mu_Basecore checkout -- MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c MdeModulePkg/Bus/Pci/XhciDxe/Xhci.c MdeModulePkg/Bus/Pci/XhciDxe/XhciSched.c MdeModulePkg/Bus/Pci/XhciDxe/UsbHcMem.c
           python3 - <<'PY'
-          import pathlib, re
+          import pathlib, re, shutil
           p = pathlib.Path("Mu_Basecore/MdeModulePkg/Bus/Pci/XhciDxe/XhciReg.c")
           src = p.read_text()
-          m = re.search(r'(EFI_STATUS\s+XhcResetHC\s*\([^)]*\)\s*\{)', src)
-          assert m, "XhcResetHC not found"
-          src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_HCRST */\n  return EFI_SUCCESS;\n" + src[m.end():]
-          for fn in ("XhcSetBiosOwnership", "XhcClearBiosOwnership"):
-              m = re.search(rf'(VOID\s+{fn}\s*\([^)]*\)\s*\{{)', src)
-              assert m, f"{fn} not found"
-              src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_BIOS_OWN */\n  return;\n" + src[m.end():]
-          p.write_text(src)
-          print("Patched XhciReg.c cleanly (skip HCRST + BiosOwnership)")
+          if "ZUMA_SKIP_HCRST" not in src:
+              m = re.search(r'(EFI_STATUS\s+XhcResetHC\s*\([^)]*\)\s*\{)', src)
+              assert m, "XhcResetHC not found"
+              src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_HCRST */\n  return EFI_SUCCESS;\n" + src[m.end():]
+              for fn in ("XhcSetBiosOwnership", "XhcClearBiosOwnership"):
+                  m = re.search(rf'(VOID\s+{fn}\s*\([^)]*\)\s*\{{)', src)
+                  assert m, f"{fn} not found"
+                  src = src[:m.start()] + m.group(1) + "\n  /* ZUMA_SKIP_BIOS_OWN */\n  return;\n" + src[m.end():]
+              p.write_text(src)
+              for d in (
+                  "Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe",
+                  "Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe",
+              ):
+                  shutil.rmtree(d, ignore_errors=True)
+              print("Patched XhciReg.c cleanly (skip HCRST + BiosOwnership)")
+          else:
+              print("XhciReg.c already patched")
           PY
-          rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/XhciDxe
-          rm -rf Build/shibaPkg/RELEASE_CLANGPDB/AARCH64/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe
 
       - name: Build shiba (RELEASE)
         env:
           CLANGPDB_AARCH64_PREFIX: aarch64-linux-gnu-
         run: |
-          python3 Platforms/Google/shibaPkg/DeviceBuild.py --update
-          python3 build_uefi.py -d shiba -r RELEASE
+          if [ "${{ steps.cache-extdeps.outputs.cache-hit }}" != "true" ]; then
+            ~/.mu-venv/bin/python3 Platforms/Google/shibaPkg/DeviceBuild.py --update
+          fi
+          ~/.mu-venv/bin/python3 build_uefi.py -d shiba -r RELEASE
 
       - name: Upload shiba UEFI image
         uses: actions/upload-artifact@v4
@@ -95,4 +122,4 @@ jobs:
           path: |
             Mu-shiba*
             Build/shibaPkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd
-          compression-level: 9
+          compression-level: 1
