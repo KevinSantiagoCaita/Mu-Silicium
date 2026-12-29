@@ -182,6 +182,11 @@ InstallMadt (
   __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (BootMpidr));
   BootMpidr &= 0xFF00FFFFFFULL;
 
+  EFI_PHYSICAL_ADDRESS  ParkingPage = 0;
+  if (!EFI_ERROR (gBS->AllocatePages (AllocateAnyPages, EfiReservedMemoryType, 1, &ParkingPage))) {
+    ZeroMem ((VOID *)(UINTN)ParkingPage, EFI_PAGE_SIZE);
+  }
+
   for (i = 0; i < ZUMA_CORE_COUNT; i++) {
     EFI_ACPI_6_5_GIC_STRUCTURE  *C = &Madt.GicC[i];
 
@@ -192,7 +197,8 @@ InstallMadt (
     C->Flags                       = EFI_ACPI_6_5_GIC_ENABLED;
     C->MPIDR                       = (i == 0) ? BootMpidr : (UINT64)(i << 8);
     C->GICRBaseAddress             = 0;
-    C->ParkingProtocolVersion      = 0;
+    C->ParkingProtocolVersion      = 1;
+    C->ParkedAddress               = (UINT64)ParkingPage;
     C->PerformanceInterruptGsiv    = 23; // PPI 7 (16 + 7)
     C->VGICMaintenanceInterrupt    = 25; // PPI 9 (16 + 9)
   }
