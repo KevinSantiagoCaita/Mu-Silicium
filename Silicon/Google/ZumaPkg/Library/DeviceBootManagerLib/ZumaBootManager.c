@@ -998,6 +998,7 @@ WriteBootExcStubSp (
 
 STATIC UINT64 mWinloadBase = 0;
 STATIC UINT64 mKernelBase  = 0;
+STATIC UINT64 mMvBase      = 0;
 
 STATIC
 VOID
@@ -1053,31 +1054,36 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
     "mov %5, x30\n"
     : "=r" (Code), "=r" (P1), "=r" (P2), "=r" (P3), "=r" (P4), "=r" (Lr)
     );
+  (VOID)P1;
+  (VOID)P2;
+  (VOID)P3;
+  (VOID)P4;
+  (VOID)Lr;
+  BmBar (13, 0xFFFF0000U); // RED: ntoskrnl hit KeBugCheckEx / DbgBreakPointWithStatus!
   {
-    UINT64  EsrEl1, ElrEl1, FarEl1, SpsrEl1, FarPar, FarPa;
-    (VOID)Code; (VOID)P1; (VOID)P2; (VOID)P3; (VOID)P4; (VOID)Lr;
-    __asm__ volatile ("mrs %0, esr_el1"  : "=r" (EsrEl1));
-    __asm__ volatile ("mrs %0, elr_el1"  : "=r" (ElrEl1));
-    __asm__ volatile ("mrs %0, far_el1"  : "=r" (FarEl1));
-    __asm__ volatile ("mrs %0, spsr_el1" : "=r" (SpsrEl1));
+    UINT64  BcDataVa = mKernelBase + 0xDBA5E0ULL;
+    UINT64  Par;
     __asm__ volatile (
       "at s1e1r, %1\n"
       "isb\n"
       "mrs %0, par_el1\n"
-      : "=r" (FarPar)
-      : "r" (FarEl1)
+      : "=r" (Par)
+      : "r" (BcDataVa)
       : "memory"
       );
-    FarPa = ((FarPar & 1ULL) == 0)
-              ? ((FarPar & 0x0000FFFFFFFFF000ULL) | (FarEl1 & 0xFFFULL))
-              : FarPar;
-    BmBar (13, 0xFFFF0000U); // RED: ntoskrnl WHEA 0x124 (P1=0x12) caught!
-    BmDrawHex64 (12, EsrEl1,               0xFFFF0000U); // RED:     ESR_EL1
-    BmDrawHex64 (13, ElrEl1,               0xFFFFFFFFU); // WHITE:   ELR_EL1
-    BmDrawHex64 (14, ElrEl1 - mKernelBase, 0xFF00FF00U); // GREEN:   ELR_EL1 RVA
-    BmDrawHex64 (15, FarEl1,               0xFFFFFF00U); // YELLOW:  FAR_EL1
-    BmDrawHex64 (16, FarPa,                0xFF00FFFFU); // CYAN:    FAR_EL1 phys (or PAR_EL1)
-    BmDrawHex64 (17, SpsrEl1,              0xFFFF00FFU); // MAGENTA: SPSR_EL1
+    if ((Par & 1ULL) == 0) {
+      volatile UINT64  *Bc = (volatile UINT64 *)(UINTN)((Par & 0x0000FFFFFFFFF000ULL) | (BcDataVa & 0xFFFULL));
+      BmDrawHex64 (12, Bc[0], 0xFFFF0000U); // RED:     real BugCheckCode
+      BmDrawHex64 (13, Bc[1], 0xFFFFFFFFU); // WHITE:   P1
+      BmDrawHex64 (14, Bc[2], 0xFF00FF00U); // GREEN:   P2
+      BmDrawHex64 (15, Bc[3], 0xFFFFFF00U); // YELLOW:  P3
+      BmDrawHex64 (16, Bc[4], 0xFF00FFFFU); // CYAN:    P4
+      BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
+    } else {
+      BmDrawHex64 (12, Code,        0xFFFF0000U);
+      BmDrawHex64 (13, mKernelBase, 0xFFFFFFFFU);
+      BmDrawHex64 (14, Par,         0xFF00FF00U);
+    }
   }
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
@@ -1146,6 +1152,35 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
         BmBar (11, 0xFFFFFFFFU); // WHITE: DbgBreakPointWithStatus redirected!
       }
     }
+  }
+
+  if (mMvBase != 0) {
+    volatile UINT32  *VecEl2 = (volatile UINT32 *)(UINTN)(mMvBase + 0x380ULL);
+    volatile UINT32  *VecEl1 = (volatile UINT32 *)(UINTN)(mMvBase + 0x580ULL);
+    UINT64           Hcr;
+    *VecEl2 = 0xD69F03E0U; // eret: absorb Current-EL SPx SError
+    *VecEl1 = 0xD69F03E0U; // eret: absorb Lower-EL AArch64 SError
+    __asm__ volatile ("dc civac, %0" :: "r" (VecEl2) : "memory");
+    __asm__ volatile ("dc civac, %0" :: "r" (VecEl1) : "memory");
+    __asm__ volatile ("dsb sy" ::: "memory");
+    __asm__ volatile ("ic ivau, %0" :: "r" (VecEl2) : "memory");
+    __asm__ volatile ("ic ivau, %0" :: "r" (VecEl1) : "memory");
+    __asm__ volatile ("dsb ish; isb" ::: "memory");
+    __asm__ volatile (
+      "mrs %0, hcr_el2\n"
+      "orr %0, %0, #(1 << 5)\n" // AMO = 1: route async SError to EL2
+      "msr hcr_el2, %0\n"
+      "isb\n"
+      "msr daifclr, #4\n"       // drain any pending SError at EL2
+      "dsb sy\n"
+      "isb\n"
+      "nop\n"
+      "nop\n"
+      "msr daifset, #4\n"
+      "isb\n"
+      : "=r" (Hcr)
+      :: "memory"
+      );
   }
 
   __asm__ volatile (
@@ -1306,6 +1341,7 @@ HookExitBootServices (
       __asm__ volatile ("mrs %0, id_aa64pfr0_el1" : "=r" (Pfr0));
       __asm__ volatile ("mrs %0, id_aa64pfr1_el1" : "=r" (Pfr1));
       MvBase = (mWinloadBase != 0) ? *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2E1428ULL) : 0;
+      mMvBase = MvBase;
       MvCtx  = (mWinloadBase != 0) ? *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2FB468ULL) : 0;
       MvFlag = (MvCtx != 0) ? (UINT64)(*(volatile UINT8 *)(UINTN)(MvCtx + 0x6CULL)) : 0xDEADULL;
       BmDrawHex64 (12, Lr,     0xFFFFFFFFU); // WHITE:   LR in winload
