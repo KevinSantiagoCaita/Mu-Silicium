@@ -69,8 +69,8 @@ STATIC UINT8  mZumaDsdtAml[] = {
   'Z', 'U', 'M', 'A',                               // CreatorId
   0x01, 0x00, 0x00, 0x00,                           // CreatorRevision
 
-  // Scope (\_SB) — 0x10 PkgLen ... (body=32B: _SB_(4) + CPU0(28), total=33B -> 0x21)
-  0x10, 0x21,
+  // Scope (\_SB) — 0x10 PkgLen ... (body=112B: _SB_(4) + CPU0(28) + USB0(80), total=114B -> 0x42, 0x07)
+  0x10, 0x42, 0x07,
   '_', 'S', 'B', '_',
 
   // Device (CPU0) — 0x5B 0x82 PkgLen "CPU0" (body=25B, total=26B -> 0x1A; total node=28B)
@@ -79,7 +79,33 @@ STATIC UINT8  mZumaDsdtAml[] = {
   // Name (_HID, "ACPI0007") — 15 bytes
   0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
   // Name (_UID, 0x00) — 6 bytes
-  0x08, '_', 'U', 'I', 'D', 0x00
+  0x08, '_', 'U', 'I', 'D', 0x00,
+
+  // Device (USB0) — 0x5B 0x82 PkgLen "USB0" (verified: body=76B, total=78B -> 0x4E, 0x04)
+  0x5B, 0x82, 0x4E, 0x04,
+  'U', 'S', 'B', '0',
+
+  // Name (_HID, "PNP0D10") — 14 bytes
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'P', 'N', 'P', '0', 'D', '1', '0', 0x00,
+  // Name (_CID, "PNP0D10") — 14 bytes
+  0x08, '_', 'C', 'I', 'D', 0x0D, 'P', 'N', 'P', '0', 'D', '1', '0', 0x00,
+  // Name (_UID, 0x00) — 6 bytes
+  0x08, '_', 'U', 'I', 'D', 0x00,
+  // Name (_CCA, 0x00) — 6 bytes
+  0x08, '_', 'C', 'C', 'A', 0x00,
+
+  // Name (_CRS, Buffer (23) { ... }) — 31 bytes
+  0x08, '_', 'C', 'R', 'S',
+  0x11, 0x1A, 0x0A, 0x17,                           // BufferOp, PkgLen=26, BytePrefix 23
+  // Memory32Fixed (ReadWrite, 0x11210000, 0x00008000) — 12 bytes
+  0x86, 0x09, 0x00, 0x01,
+  0x00, 0x00, 0x21, 0x11,                           // Base: 0x11210000
+  0x00, 0x80, 0x00, 0x00,                           // Len:  0x00008000
+  // Extended Interrupt Descriptor (Level, ActiveHigh, Exclusive, Consumer) — 9 bytes
+  0x89, 0x06, 0x00, 0x01, 0x01,
+  0xB2, 0x01, 0x00, 0x00,                           // GSIV 434 (SPI 402 + 32)
+  // EndTag — 2 bytes
+  0x79, 0x00
 };
 
 STATIC
