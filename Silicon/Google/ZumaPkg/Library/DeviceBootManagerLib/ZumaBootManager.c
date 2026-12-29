@@ -1193,9 +1193,9 @@ HookExitBootServices (
       BmDrawHex64 (16, Cnthctl, 0xFFFF8000U); // ORANGE:  CNTHCTL_EL2
       BmDrawHex64 (17, Mpidr,   0xFFFF00FFU); // MAGENTA: MPIDR_EL1
       if (mWinloadBase != 0) {
-        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BAA8U);
-        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x1080U);
-        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x1360U);
+        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BD6CU);
+        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BE6CU);
+        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BEE8U);
         UINTN  Off;
         WriteBootExcStub (P1, (UINT64)(UINTN)ZumaWlSmc1);
         WriteBootExcStub (P2, (UINT64)(UINTN)ZumaWlSmc2);
