@@ -1170,9 +1170,8 @@ HookExitBootServices (
       mWinloadBase = Lr - 0x196FCULL;
       if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
         Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(mWinloadBase + 0x1000ULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x7D84ULL) & ~0xFFFULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x1DBC8ULL) & ~0xFFFULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x40540ULL) & ~0xFFFULL), 4096, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x3FA4CULL) & ~0xFFFULL), 4096, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x2BB1CULL) & ~0xFFFULL), 4096, 0);
       }
     }
     if (mOrigGetVariable != NULL) {
@@ -1188,36 +1187,33 @@ HookExitBootServices (
   if (mInBootAa64) {
     BmBar (8, EFI_ERROR (St) ? 0xFFFF0000U : 0xFF00FF00U); // GREEN=OK, RED=err
     if (!EFI_ERROR (St)) {
-      UINT64  Hcr, Sctlr, Vbar, Cnthctl, Mpidr;
-      __asm__ volatile ("mrs %0, hcr_el2"     : "=r" (Hcr));
-      __asm__ volatile ("mrs %0, sctlr_el2"   : "=r" (Sctlr));
-      __asm__ volatile ("mrs %0, vbar_el2"    : "=r" (Vbar));
-      __asm__ volatile ("mrs %0, cnthctl_el2" : "=r" (Cnthctl));
-      __asm__ volatile ("mrs %0, mpidr_el1"   : "=r" (Mpidr));
-      BmDrawHex64 (12, Lr,      0xFFFFFFFFU); // WHITE:   LR in winload
-      BmDrawHex64 (13, Hcr,     0xFF00FF00U); // GREEN:   HCR_EL2
-      BmDrawHex64 (14, Sctlr,   0xFFFFFF00U); // YELLOW:  SCTLR_EL2
-      BmDrawHex64 (15, Vbar,    0xFF00FFFFU); // CYAN:    VBAR_EL2
-      BmDrawHex64 (16, Cnthctl, 0xFFFF8000U); // ORANGE:  CNTHCTL_EL2
-      BmDrawHex64 (17, Mpidr,   0xFFFF00FFU); // MAGENTA: MPIDR_EL1
+      UINT64  Hcr, Pfr0, Pfr1, MvBase, MvCtx, MvFlag;
+      __asm__ volatile ("mrs %0, hcr_el2"         : "=r" (Hcr));
+      __asm__ volatile ("mrs %0, id_aa64pfr0_el1" : "=r" (Pfr0));
+      __asm__ volatile ("mrs %0, id_aa64pfr1_el1" : "=r" (Pfr1));
+      MvBase = (mWinloadBase != 0) ? *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2E1428ULL) : 0;
+      MvCtx  = (mWinloadBase != 0) ? *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2FB468ULL) : 0;
+      MvFlag = (MvCtx != 0) ? (UINT64)(*(volatile UINT8 *)(UINTN)(MvCtx + 0x6CULL)) : 0xDEADULL;
+      BmDrawHex64 (12, Lr,     0xFFFFFFFFU); // WHITE:   LR in winload
+      BmDrawHex64 (13, Hcr,    0xFF00FF00U); // GREEN:   HCR_EL2
+      BmDrawHex64 (14, Pfr0,   0xFFFFFF00U); // YELLOW:  ID_AA64PFR0_EL1
+      BmDrawHex64 (15, Pfr1,   0xFF00FFFFU); // CYAN:    ID_AA64PFR1_EL1
+      BmDrawHex64 (16, MvBase, 0xFFFF8000U); // ORANGE:  Microvisor base
+      BmDrawHex64 (17, MvFlag, 0xFFFF00FFU); // MAGENTA: Microvisor enable flag
       if (mWinloadBase != 0) {
-        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x7D84U);  // RED:    OslExecuteTransition -> bl OslArchTransferToKernel (ntoskrnl!)
-        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x1DBC8U); // ORANGE: OslExecuteTransition error handler
-        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x40540U); // MAGENTA: BlFwReboot
+        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x3FA4CU); // RED:    after bl 0x3038 in OslArchMicrovisorSetup(1)
+        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BB1CU); // ORANGE: after bl 0x327e8 in 0x2BAA8 case 3
         UINTN  Off;
         WriteBootExcStub (P1, (UINT64)(UINTN)ZumaWlSmc1);
         WriteBootExcStub (P2, (UINT64)(UINTN)ZumaWlSmc2);
-        WriteBootExcStub (P3, (UINT64)(UINTN)ZumaWlEret);
         for (Off = 0; Off < 128; Off += 64) {
           __asm__ volatile ("dc cvau, %0" :: "r" (P1 + Off) : "memory");
           __asm__ volatile ("dc cvau, %0" :: "r" (P2 + Off) : "memory");
-          __asm__ volatile ("dc cvau, %0" :: "r" (P3 + Off) : "memory");
         }
         __asm__ volatile ("dsb ish" ::: "memory");
         for (Off = 0; Off < 128; Off += 64) {
           __asm__ volatile ("ic ivau, %0" :: "r" (P1 + Off) : "memory");
           __asm__ volatile ("ic ivau, %0" :: "r" (P2 + Off) : "memory");
-          __asm__ volatile ("ic ivau, %0" :: "r" (P3 + Off) : "memory");
         }
         __asm__ volatile ("dsb ish; isb" ::: "memory");
       }
