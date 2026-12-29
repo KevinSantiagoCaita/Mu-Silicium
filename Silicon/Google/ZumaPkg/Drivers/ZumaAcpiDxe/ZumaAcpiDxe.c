@@ -27,7 +27,7 @@
 #define ZUMA_OEM_REV       0x00000001U
 #define ZUMA_CREATOR_REV   0x00000001U
 
-#define ZUMA_CORE_COUNT    1U
+#define ZUMA_CORE_COUNT    9U
 
 #pragma pack (1)
 
@@ -69,17 +69,48 @@ STATIC UINT8  mZumaDsdtAml[] = {
   'Z', 'U', 'M', 'A',                               // CreatorId
   0x01, 0x00, 0x00, 0x00,                           // CreatorRevision
 
-  // Scope (\_SB) — 0x10 PkgLen ... (body=112B: _SB_(4) + CPU0(28) + USB0(80), total=114B -> 0x42, 0x07)
-  0x10, 0x42, 0x07,
+  // Scope (\_SB) — 0x10 PkgLen ... (body=343B: _SB_(4) + CPU0..CPU8(259) + USB0(80), total=345B -> 0x49, 0x15)
+  0x10, 0x49, 0x15,
   '_', 'S', 'B', '_',
 
   // Device (CPU0) — 0x5B 0x82 PkgLen "CPU0" (body=25B, total=26B -> 0x1A; total node=28B)
-  0x5B, 0x82, 0x1A,
-  'C', 'P', 'U', '0',
-  // Name (_HID, "ACPI0007") — 15 bytes
+  0x5B, 0x82, 0x1A, 'C', 'P', 'U', '0',
   0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
-  // Name (_UID, 0x00) — 6 bytes
   0x08, '_', 'U', 'I', 'D', 0x00,
+
+  // Device (CPU1) — total node=28B
+  0x5B, 0x82, 0x1A, 'C', 'P', 'U', '1',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x01,
+
+  // Device (CPU2..CPU8) — body=26B, total=27B -> 0x1B; total node=29B each
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '2',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x02,
+
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '3',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x03,
+
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '4',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x04,
+
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '5',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x05,
+
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '6',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x06,
+
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '7',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x07,
+
+  0x5B, 0x82, 0x1B, 'C', 'P', 'U', '8',
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'A', 'C', 'P', 'I', '0', '0', '0', '7', 0x00,
+  0x08, '_', 'U', 'I', 'D', 0x0A, 0x08,
 
   // Device (USB0) — 0x5B 0x82 PkgLen "USB0" (verified: body=76B, total=78B -> 0x4E, 0x04)
   0x5B, 0x82, 0x4E, 0x04,
@@ -187,15 +218,31 @@ InstallMadt (
     ZeroMem ((VOID *)(UINTN)ParkingPage, EFI_PAGE_SIZE);
   }
 
+  STATIC CONST UINT64  CoreMpidrs[ZUMA_CORE_COUNT] = {
+    0x000ULL, 0x100ULL, 0x200ULL, 0x300ULL, 0x400ULL,
+    0x500ULL, 0x600ULL, 0x700ULL, 0x800ULL
+  };
+  UINTN  NextCore = 0;
+
   for (i = 0; i < ZUMA_CORE_COUNT; i++) {
     EFI_ACPI_6_5_GIC_STRUCTURE  *C = &Madt.GicC[i];
+    UINT64                      Mpidr;
+
+    if (i == 0) {
+      Mpidr = BootMpidr;
+    } else {
+      while (NextCore < ZUMA_CORE_COUNT && CoreMpidrs[NextCore] == BootMpidr) {
+        NextCore++;
+      }
+      Mpidr = (NextCore < ZUMA_CORE_COUNT) ? CoreMpidrs[NextCore++] : (UINT64)(i << 8);
+    }
 
     C->Type                        = EFI_ACPI_6_5_GIC;
     C->Length                      = sizeof (EFI_ACPI_6_5_GIC_STRUCTURE);
     C->CPUInterfaceNumber          = (UINT32)i;
     C->AcpiProcessorUid            = (UINT32)i;
     C->Flags                       = EFI_ACPI_6_5_GIC_ENABLED;
-    C->MPIDR                       = (i == 0) ? BootMpidr : (UINT64)(i << 8);
+    C->MPIDR                       = Mpidr;
     C->GICRBaseAddress             = 0;
     C->ParkingProtocolVersion      = 1;
     C->ParkedAddress               = (UINT64)ParkingPage;

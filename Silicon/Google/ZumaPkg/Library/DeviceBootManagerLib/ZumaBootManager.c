@@ -25,6 +25,8 @@
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiLib.h>
 
+#include <Guid/Acpi.h>
+#include <IndustryStandard/Acpi65.h>
 #include <Protocol/BlockIo.h>
 #include <Protocol/Cpu.h>
 #include <Protocol/LoadedImage.h>
@@ -1009,6 +1011,36 @@ WriteBootExcStubSp (
 
 STATIC UINT64 mWinloadBase = 0;
 STATIC UINT64 mKernelBase  = 0;
+STATIC UINT64 mFadtAddr    = 0;
+
+STATIC
+UINT64
+FindFadtTable (
+  VOID
+  )
+{
+  UINTN  i;
+
+  for (i = 0; i < gST->NumberOfTableEntries; i++) {
+    if (CompareGuid (&gST->ConfigurationTable[i].VendorGuid, &gEfiAcpi20TableGuid)) {
+      EFI_ACPI_6_5_ROOT_SYSTEM_DESCRIPTION_POINTER  *Rsdp =
+        (EFI_ACPI_6_5_ROOT_SYSTEM_DESCRIPTION_POINTER *)gST->ConfigurationTable[i].VendorTable;
+      if ((Rsdp != NULL) && (Rsdp->XsdtAddress != 0)) {
+        EFI_ACPI_DESCRIPTION_HEADER  *Xsdt = (EFI_ACPI_DESCRIPTION_HEADER *)(UINTN)Rsdp->XsdtAddress;
+        UINT32                       EntryCount = (Xsdt->Length - sizeof (EFI_ACPI_DESCRIPTION_HEADER)) / sizeof (UINT64);
+        UINT64                       *Entries   = (UINT64 *)(Xsdt + 1);
+        UINT32                       k;
+        for (k = 0; k < EntryCount; k++) {
+          EFI_ACPI_DESCRIPTION_HEADER  *Hdr = (EFI_ACPI_DESCRIPTION_HEADER *)(UINTN)Entries[k];
+          if ((Hdr != NULL) && (Hdr->Signature == SIGNATURE_32 ('F', 'A', 'C', 'P'))) {
+            return (UINT64)(UINTN)Hdr;
+          }
+        }
+      }
+    }
+  }
+  return 0;
+}
 
 STATIC
 VOID
@@ -1412,6 +1444,7 @@ HookExitBootServices (
   UINT64      Lr = (UINT64)(UINTN)__builtin_return_address (0);
 
   if (mInBootAa64) {
+    mFadtAddr = FindFadtTable ();
     BmBar (7, 0xFFFFFF00U); // YELLOW: ExitBootServices called!
     if ((Lr & 0xFFFULL) == 0x6FCULL) {
       EFI_CPU_ARCH_PROTOCOL  *Cpu = NULL;
@@ -1437,6 +1470,24 @@ HookExitBootServices (
   if (mInBootAa64) {
     BmBar (8, EFI_ERROR (St) ? 0xFFFF0000U : 0xFF00FF00U); // GREEN=OK, RED=err
     if (!EFI_ERROR (St)) {
+      if (mFadtAddr != 0) {
+        volatile UINT8  *Fadt = (volatile UINT8 *)(UINTN)mFadtAddr;
+        UINT32          Len   = *(volatile UINT32 *)(Fadt + 4);
+        UINT8           Sum   = 0;
+        UINT32          j;
+        *(volatile UINT16 *)(Fadt + 129) = 1U; // PSCI_COMPLIANT (SMC) for ntoskrnl SMP
+        Fadt[9] = 0;
+        for (j = 0; j < Len; j++) {
+          Sum = (UINT8)(Sum + Fadt[j]);
+        }
+        Fadt[9] = (UINT8)(0U - Sum);
+        __asm__ volatile (
+          "dc civac, %0\n"
+          "dc civac, %1\n"
+          "dsb sy\n"
+          :: "r" (Fadt), "r" (Fadt + 128) : "memory"
+          );
+      }
       UINT64  Hcr, Pfr0, Pfr1, MvBase, MvCtx, MvFlag;
       __asm__ volatile ("mrs %0, hcr_el2"         : "=r" (Hcr));
       __asm__ volatile ("mrs %0, id_aa64pfr0_el1" : "=r" (Pfr0));

@@ -36,3 +36,6 @@
   gEfiPciIoProtocolGuid
   gEfiUsb2HcProtocolGuid
   gEfiUsbIoProtocolGuid
+
+[Guids]
+  gEfiAcpi20TableGuid
