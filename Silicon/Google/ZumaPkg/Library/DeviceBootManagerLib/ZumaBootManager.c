@@ -1053,36 +1053,31 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
     "mov %5, x30\n"
     : "=r" (Code), "=r" (P1), "=r" (P2), "=r" (P3), "=r" (P4), "=r" (Lr)
     );
-  (VOID)P3;
-  (VOID)P4;
-  BmBar (13, 0xFFFF0000U); // RED: ntoskrnl hit KeBugCheckEx / DbgBreakPointWithStatus!
   {
-    UINT64  BcDataVa = mKernelBase + 0xDBA5E0ULL;
-    UINT64  Par;
+    UINT64  EsrEl1, ElrEl1, FarEl1, SpsrEl1, FarPar, FarPa;
+    (VOID)Code; (VOID)P1; (VOID)P2; (VOID)P3; (VOID)P4; (VOID)Lr;
+    __asm__ volatile ("mrs %0, esr_el1"  : "=r" (EsrEl1));
+    __asm__ volatile ("mrs %0, elr_el1"  : "=r" (ElrEl1));
+    __asm__ volatile ("mrs %0, far_el1"  : "=r" (FarEl1));
+    __asm__ volatile ("mrs %0, spsr_el1" : "=r" (SpsrEl1));
     __asm__ volatile (
       "at s1e1r, %1\n"
       "isb\n"
       "mrs %0, par_el1\n"
-      : "=r" (Par)
-      : "r" (BcDataVa)
+      : "=r" (FarPar)
+      : "r" (FarEl1)
       : "memory"
       );
-    if ((Par & 1ULL) == 0) {
-      volatile UINT64  *Bc = (volatile UINT64 *)(UINTN)((Par & 0x0000FFFFFFFFF000ULL) | (BcDataVa & 0xFFFULL));
-      BmDrawHex64 (12, Bc[0], 0xFFFF0000U); // RED:     real BugCheckCode
-      BmDrawHex64 (13, Bc[1], 0xFFFFFFFFU); // WHITE:   P1
-      BmDrawHex64 (14, Bc[2], 0xFF00FF00U); // GREEN:   P2
-      BmDrawHex64 (15, Bc[3], 0xFFFFFF00U); // YELLOW:  P3
-      BmDrawHex64 (16, Bc[4], 0xFF00FFFFU); // CYAN:    P4
-      BmDrawHex64 (17, Code,  0xFFFF00FFU); // MAGENTA: DbgBreakPointWithStatus x0
-    } else {
-      BmDrawHex64 (12, Code,              0xFFFF0000U);
-      BmDrawHex64 (13, P1,                0xFFFFFFFFU);
-      BmDrawHex64 (14, P2,                0xFF00FF00U);
-      BmDrawHex64 (15, mKernelBase,       0xFFFFFF00U);
-      BmDrawHex64 (16, Par,               0xFF00FFFFU);
-      BmDrawHex64 (17, Lr - mKernelBase,  0xFFFF00FFU);
-    }
+    FarPa = ((FarPar & 1ULL) == 0)
+              ? ((FarPar & 0x0000FFFFFFFFF000ULL) | (FarEl1 & 0xFFFULL))
+              : FarPar;
+    BmBar (13, 0xFFFF0000U); // RED: ntoskrnl WHEA 0x124 (P1=0x12) caught!
+    BmDrawHex64 (12, EsrEl1,               0xFFFF0000U); // RED:     ESR_EL1
+    BmDrawHex64 (13, ElrEl1,               0xFFFFFFFFU); // WHITE:   ELR_EL1
+    BmDrawHex64 (14, ElrEl1 - mKernelBase, 0xFF00FF00U); // GREEN:   ELR_EL1 RVA
+    BmDrawHex64 (15, FarEl1,               0xFFFFFF00U); // YELLOW:  FAR_EL1
+    BmDrawHex64 (16, FarPa,                0xFF00FFFFU); // CYAN:    FAR_EL1 phys (or PAR_EL1)
+    BmDrawHex64 (17, SpsrEl1,              0xFFFF00FFU); // MAGENTA: SPSR_EL1
   }
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
