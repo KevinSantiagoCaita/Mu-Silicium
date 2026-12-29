@@ -1165,6 +1165,8 @@ HookExitBootServices (
       if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
         Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(mWinloadBase + 0x1000ULL), 4096, 0);
         Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x2BAA8ULL) & ~0xFFFULL), 4096, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x32AE4ULL) & ~0xFFFULL), 4096, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x27FE4ULL) & ~0xFFFULL), 8192, 0);
       }
     }
     if (mOrigGetVariable != NULL) {
@@ -1193,9 +1195,9 @@ HookExitBootServices (
       BmDrawHex64 (16, Cnthctl, 0xFFFF8000U); // ORANGE:  CNTHCTL_EL2
       BmDrawHex64 (17, Mpidr,   0xFFFF00FFU); // MAGENTA: MPIDR_EL1
       if (mWinloadBase != 0) {
-        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BDDCU);
-        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BC3CU);
-        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BBDCU);
+        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x32AE4U);
+        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x27FE4U);
+        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BB84U);
         UINTN  Off;
         WriteBootExcStub (P1, (UINT64)(UINTN)ZumaWlSmc1);
         WriteBootExcStub (P2, (UINT64)(UINTN)ZumaWlSmc2);
