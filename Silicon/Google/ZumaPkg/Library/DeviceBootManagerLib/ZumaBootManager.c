@@ -1106,6 +1106,7 @@ STATIC VOID EFIAPI ZumaSErrorProbe (VOID) {
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
+#endif
 
 STATIC VOID EFIAPI ZumaInbvHit (VOID) {
   UINT64  Phase, Lr;
@@ -1115,13 +1116,12 @@ STATIC VOID EFIAPI ZumaInbvHit (VOID) {
     "mov %1, x30\n"
     : "=r" (Phase), "=r" (Lr)
     );
-  BmBar (13, 0xFFFFFF00U); // YELLOW: ntoskrnl reached HalInitSystem (0xA5A000)!
-  BmDrawHex64 (12, Phase,            0xFFFFFF00U); // YELLOW: Phase
+  BmBar (13, 0xFFFFFF00U); // YELLOW: ntoskrnl reached KiSystemStartup (0xA5F7A0)!
+  BmDrawHex64 (12, Phase,            0xFFFFFF00U); // YELLOW: Phase / x0
   BmDrawHex64 (13, Lr - mKernelBase, 0xFF00FFFFU); // CYAN:   Caller RVA
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
-#endif
 
 STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   UINT64  LoaderBlock;
@@ -1185,6 +1185,32 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
         __asm__ volatile ("dsb ish; isb" ::: "memory");
         BmBar (11, 0xFFFFFFFFU); // WHITE: DbgBreakPointWithStatus redirected!
       }
+    }
+  }
+
+  {
+    UINT64  KiVa = mKernelBase + 0xA5F7A0ULL;
+    UINT64  Par3;
+    __asm__ volatile (
+      "at s1e1r, %1\n"
+      "isb\n"
+      "mrs %0, par_el1\n"
+      : "=r" (Par3)
+      : "r" (KiVa)
+      : "memory"
+      );
+    if ((Par3 & 1ULL) == 0) {
+      UINT64  KiPa = (Par3 & 0x0000FFFFFFFFF000ULL) | (KiVa & 0xFFFULL);
+      UINTN   Off;
+      WriteBugCheckHvcStub ((UINT8 *)(UINTN)KiPa, (UINT64)(UINTN)ZumaInbvHit);
+      for (Off = 0; Off < 128; Off += 64) {
+        __asm__ volatile ("dc civac, %0" :: "r" ((UINT8 *)(UINTN)KiPa + Off) : "memory");
+      }
+      __asm__ volatile ("dsb sy" ::: "memory");
+      for (Off = 0; Off < 128; Off += 64) {
+        __asm__ volatile ("ic ivau, %0" :: "r" ((UINT8 *)(UINTN)KiPa + Off) : "memory");
+      }
+      __asm__ volatile ("dsb ish; isb" ::: "memory");
     }
   }
 
