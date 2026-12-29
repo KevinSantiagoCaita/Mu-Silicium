@@ -1039,6 +1039,7 @@ STATIC VOID EFIAPI ZumaWlSmc2 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
+#if 0
 STATIC VOID EFIAPI ZumaWlEret (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
   (VOID)C;
   BmBar (13, 0xFFFF00FFU); // MAGENTA: winload reached 0x40540 (BlFwReboot)
@@ -1048,6 +1049,7 @@ STATIC VOID EFIAPI ZumaWlEret (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
+#endif
 
 STATIC
 VOID
