@@ -1088,6 +1088,7 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
+#if 0
 STATIC VOID EFIAPI ZumaSErrorProbe (VOID) {
   UINT64  EsrEl2, ElrEl2, FarEl2, IsrEl1, VbarEl2;
   __asm__ volatile ("mrs %0, esr_el2"  : "=r" (EsrEl2));
@@ -1120,6 +1121,7 @@ STATIC VOID EFIAPI ZumaInbvHit (VOID) {
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
+#endif
 
 STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   UINT64  LoaderBlock;
@@ -1187,41 +1189,15 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   }
 
   {
-    UINT64  InbvVa = mKernelBase + 0xA5FBF4ULL;
-    UINT64  Par3;
-    __asm__ volatile (
-      "at s1e1r, %1\n"
-      "isb\n"
-      "mrs %0, par_el1\n"
-      : "=r" (Par3)
-      : "r" (InbvVa)
-      : "memory"
-      );
-    if ((Par3 & 1ULL) == 0) {
-      UINT64  InbvPa = (Par3 & 0x0000FFFFFFFFF000ULL) | (InbvVa & 0xFFFULL);
-      UINTN   Off;
-      WriteBugCheckHvcStub ((UINT8 *)(UINTN)InbvPa, (UINT64)(UINTN)ZumaInbvHit);
-      for (Off = 0; Off < 128; Off += 64) {
-        __asm__ volatile ("dc civac, %0" :: "r" ((UINT8 *)(UINTN)InbvPa + Off) : "memory");
-      }
-      __asm__ volatile ("dsb sy" ::: "memory");
-      for (Off = 0; Off < 128; Off += 64) {
-        __asm__ volatile ("ic ivau, %0" :: "r" ((UINT8 *)(UINTN)InbvPa + Off) : "memory");
-      }
-      __asm__ volatile ("dsb ish; isb" ::: "memory");
-    }
-  }
-
-  {
     UINT64  VbarEl2, Hcr;
     __asm__ volatile ("mrs %0, vbar_el2" : "=r" (VbarEl2));
     if (VbarEl2 != 0) {
       volatile UINT32  *VecEl1 = (volatile UINT32 *)(UINTN)(VbarEl2 + 0x580ULL);
-      UINT64           Fn      = (UINT64)(UINTN)ZumaSErrorProbe;
-      VecEl1[0] = 0x58000041U; // ldr x1, [pc, #8]
-      VecEl1[1] = 0xD61F0020U; // br  x1
-      VecEl1[2] = (UINT32)(Fn & 0xFFFFFFFFULL);
-      VecEl1[3] = (UINT32)(Fn >> 32);
+      VecEl1[0] = 0xD53C1110U; // mrs x16, HCR_EL2
+      VecEl1[1] = 0x927AFA10U; // and x16, x16, #~(1 << 5) (clear AMO)
+      VecEl1[2] = 0xD51C1110U; // msr HCR_EL2, x16
+      VecEl1[3] = 0xD5033FDFU; // isb
+      VecEl1[4] = 0xD69F03E0U; // eret
       __asm__ volatile (
         "dc civac, %0\n"
         "dsb sy\n"
