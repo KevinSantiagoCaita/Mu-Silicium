@@ -1006,9 +1006,9 @@ WriteBootExcStub (
   volatile UINT32  *Code = (volatile UINT32 *)Slot;
   volatile UINT64  *Lit  = (volatile UINT64 *)(Slot + 32);
 
-  Code[0] = 0xD53C5200U; // mrs x0, esr_el2
-  Code[1] = 0xD53C4021U; // mrs x1, elr_el2
-  Code[2] = 0xD53C6002U; // mrs x2, far_el2
+  Code[0] = 0xAA0003E1U; // mov x1, x0 (original arg0)
+  Code[1] = 0xD5384240U; // mrs x0, CurrentEL (safe at EL1 & EL2!)
+  Code[2] = 0xAA1D03E2U; // mov x2, x29
   Code[3] = 0xAA1E03E3U; // mov x3, x30
   Code[4] = 0x58000084U; // ldr x4, [pc, #16] -> Slot+32
   Code[5] = 0xD63F0080U; // blr x4
@@ -1020,25 +1020,31 @@ WriteBootExcStub (
 STATIC UINT64 mWinloadBase = 0;
 
 STATIC VOID EFIAPI ZumaWlSmc1 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
-  (VOID)A; (VOID)B; (VOID)C;
-  BmBar (13, 0xFFFF0000U); // RED: winload called smc #0 (0x1210)!
+  (VOID)C;
+  BmBar (13, 0xFFFF0000U); // RED: winload reached 0x7D84 (kernel handoff!)
   BmDrawHex64 (12, Lr - mWinloadBase, 0xFFFF0000U);
+  BmDrawHex64 (15, A, 0xFF00FFFFU); // CYAN: CurrentEL
+  BmDrawHex64 (16, B, 0xFFFFFFFFU); // WHITE: original x0
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
 STATIC VOID EFIAPI ZumaWlSmc2 (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
-  (VOID)A; (VOID)B; (VOID)C;
-  BmBar (13, 0xFFFF8000U); // ORANGE: winload called smc #0 (0x1258)!
+  (VOID)C;
+  BmBar (13, 0xFFFF8000U); // ORANGE: winload reached 0x1DBC8 (error handler)
   BmDrawHex64 (12, Lr - mWinloadBase, 0xFFFF8000U);
+  BmDrawHex64 (15, A, 0xFF00FFFFU); // CYAN: CurrentEL
+  BmDrawHex64 (16, B, 0xFFFFFFFFU); // WHITE: original x0
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
 STATIC VOID EFIAPI ZumaWlEret (IN UINT64 A, IN UINT64 B, IN UINT64 C, IN UINT64 Lr) {
-  (VOID)A; (VOID)B; (VOID)C;
-  BmBar (13, 0xFFFF00FFU); // MAGENTA: winload reached 0x12CC (eret to ntoskrnl)!
+  (VOID)C;
+  BmBar (13, 0xFFFF00FFU); // MAGENTA: winload reached 0x40540 (BlFwReboot)
   BmDrawHex64 (12, Lr - mWinloadBase, 0xFFFF00FFU);
+  BmDrawHex64 (15, A, 0xFF00FFFFU); // CYAN: CurrentEL
+  BmDrawHex64 (16, B, 0xFFFFFFFFU); // WHITE: original x0
   __asm__ volatile ("msr daifset, #0xf" ::: "memory");
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
@@ -1164,9 +1170,9 @@ HookExitBootServices (
       mWinloadBase = Lr - 0x196FCULL;
       if (!EFI_ERROR (gBS->LocateProtocol (&gEfiCpuArchProtocolGuid, NULL, (VOID **)&Cpu)) && (Cpu != NULL)) {
         Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)(mWinloadBase + 0x1000ULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x2BAA8ULL) & ~0xFFFULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x32AE4ULL) & ~0xFFFULL), 4096, 0);
-        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x27FE4ULL) & ~0xFFFULL), 8192, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x7D84ULL) & ~0xFFFULL), 4096, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x1DBC8ULL) & ~0xFFFULL), 4096, 0);
+        Cpu->SetMemoryAttributes (Cpu, (EFI_PHYSICAL_ADDRESS)((mWinloadBase + 0x40540ULL) & ~0xFFFULL), 4096, 0);
       }
     }
     if (mOrigGetVariable != NULL) {
@@ -1195,9 +1201,9 @@ HookExitBootServices (
       BmDrawHex64 (16, Cnthctl, 0xFFFF8000U); // ORANGE:  CNTHCTL_EL2
       BmDrawHex64 (17, Mpidr,   0xFFFF00FFU); // MAGENTA: MPIDR_EL1
       if (mWinloadBase != 0) {
-        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x32AE4U);
-        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x27FE4U);
-        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x2BB84U);
+        UINT8  *P1 = (UINT8 *)(UINTN)(mWinloadBase + 0x7D84U);  // RED:    OslExecuteTransition -> bl OslArchTransferToKernel (ntoskrnl!)
+        UINT8  *P2 = (UINT8 *)(UINTN)(mWinloadBase + 0x1DBC8U); // ORANGE: OslExecuteTransition error handler
+        UINT8  *P3 = (UINT8 *)(UINTN)(mWinloadBase + 0x40540U); // MAGENTA: BlFwReboot
         UINTN  Off;
         WriteBootExcStub (P1, (UINT64)(UINTN)ZumaWlSmc1);
         WriteBootExcStub (P2, (UINT64)(UINTN)ZumaWlSmc2);
