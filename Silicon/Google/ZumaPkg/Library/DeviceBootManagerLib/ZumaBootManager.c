@@ -40,6 +40,7 @@ BmBar (
   IN UINT32  Color
   )
 {
+#ifdef ZUMA_DEBUG_BARS
   volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
   UINT32           Y0  = Slot * 40U;
   UINT32           Y;
@@ -51,6 +52,10 @@ BmBar (
     }
   }
   __asm__ volatile ("dsb sy" ::: "memory");
+#else
+  (VOID)Slot;
+  (VOID)Color;
+#endif
 }
 
 /**
@@ -613,6 +618,7 @@ BmDrawHex64 (
   IN UINT32  Color
   )
 {
+#ifdef ZUMA_DEBUG_BARS
   // 4x5 bitmap font for 0..F (each nibble is a 4-bit row, top to bottom)
   STATIC CONST UINT8  Font[16][5] = {
     { 0xE, 0xA, 0xA, 0xA, 0xE }, // 0
@@ -666,6 +672,11 @@ BmDrawHex64 (
     }
   }
   __asm__ volatile ("dsb sy" ::: "memory");
+#else
+  (VOID)Row;
+  (VOID)Val;
+  (VOID)Color;
+#endif
 }
 
 typedef struct {
