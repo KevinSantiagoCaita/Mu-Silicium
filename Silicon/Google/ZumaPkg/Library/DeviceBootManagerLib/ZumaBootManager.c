@@ -1089,6 +1089,12 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
+STATIC VOID EFIAPI ZumaInbvHit (VOID) {
+  BmBar (13, 0xFFFFFF00U); // YELLOW: ntoskrnl reached InbvResetDisplay (0x4A5FD0)!
+  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
+  while (TRUE) { __asm__ volatile ("wfi"); }
+}
+
 STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
   UINT64  LoaderBlock;
   UINT64  KiStartup;
@@ -1154,15 +1160,45 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
     }
   }
 
+  {
+    UINT64  InbvVa = mKernelBase + 0x4A5FD0ULL;
+    UINT64  Par3;
+    __asm__ volatile (
+      "at s1e1r, %1\n"
+      "isb\n"
+      "mrs %0, par_el1\n"
+      : "=r" (Par3)
+      : "r" (InbvVa)
+      : "memory"
+      );
+    if ((Par3 & 1ULL) == 0) {
+      UINT64  InbvPa = (Par3 & 0x0000FFFFFFFFF000ULL) | (InbvVa & 0xFFFULL);
+      UINTN   Off;
+      WriteBootExcStub ((UINT8 *)(UINTN)InbvPa, (UINT64)(UINTN)ZumaInbvHit);
+      for (Off = 0; Off < 128; Off += 64) {
+        __asm__ volatile ("dc civac, %0" :: "r" ((UINT8 *)(UINTN)InbvPa + Off) : "memory");
+      }
+      __asm__ volatile ("dsb sy" ::: "memory");
+      for (Off = 0; Off < 128; Off += 64) {
+        __asm__ volatile ("ic ivau, %0" :: "r" ((UINT8 *)(UINTN)InbvPa + Off) : "memory");
+      }
+      __asm__ volatile ("dsb ish; isb" ::: "memory");
+    }
+  }
+
   if (mMvBase != 0) {
+    volatile UINT32  *VecSp0 = (volatile UINT32 *)(UINTN)(mMvBase + 0x180ULL);
     volatile UINT32  *VecEl2 = (volatile UINT32 *)(UINTN)(mMvBase + 0x380ULL);
     volatile UINT32  *VecEl1 = (volatile UINT32 *)(UINTN)(mMvBase + 0x580ULL);
     UINT64           Hcr;
+    *VecSp0 = 0xD69F03E0U; // eret: absorb Current-EL SP0 SError
     *VecEl2 = 0xD69F03E0U; // eret: absorb Current-EL SPx SError
     *VecEl1 = 0xD69F03E0U; // eret: absorb Lower-EL AArch64 SError
+    __asm__ volatile ("dc civac, %0" :: "r" (VecSp0) : "memory");
     __asm__ volatile ("dc civac, %0" :: "r" (VecEl2) : "memory");
     __asm__ volatile ("dc civac, %0" :: "r" (VecEl1) : "memory");
     __asm__ volatile ("dsb sy" ::: "memory");
+    __asm__ volatile ("ic ivau, %0" :: "r" (VecSp0) : "memory");
     __asm__ volatile ("ic ivau, %0" :: "r" (VecEl2) : "memory");
     __asm__ volatile ("ic ivau, %0" :: "r" (VecEl1) : "memory");
     __asm__ volatile ("dsb ish; isb" ::: "memory");
@@ -1181,6 +1217,7 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
       : "=r" (Hcr)
       :: "memory"
       );
+    BmBar (12, 0xFFFF00FFU); // MAGENTA: SError drain finished, launching ntoskrnl!
   }
 
   __asm__ volatile (
