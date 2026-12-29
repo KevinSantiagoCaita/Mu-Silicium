@@ -1132,7 +1132,7 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
             UINT64           NextFp  = Rec[0];
             UINT64           RetAddr = Rec[1] | 0xFFFF000000000000ULL; // strip PAC tag (canonical kernel VA)
             Frames[Count++] = RetAddr;
-            if (NextFp <= Fp) {
+            if (NextFp == Fp) {
               break;
             }
             Fp = NextFp;
