@@ -1088,6 +1088,24 @@ STATIC VOID EFIAPI ZumaBugCheckHandler (VOID) {
   while (TRUE) { __asm__ volatile ("wfi"); }
 }
 
+STATIC VOID EFIAPI ZumaSErrorProbe (VOID) {
+  UINT64  EsrEl2, ElrEl2, FarEl2, IsrEl1, VbarEl2;
+  __asm__ volatile ("mrs %0, esr_el2"  : "=r" (EsrEl2));
+  __asm__ volatile ("mrs %0, elr_el2"  : "=r" (ElrEl2));
+  __asm__ volatile ("mrs %0, far_el2"  : "=r" (FarEl2));
+  __asm__ volatile ("mrs %0, isr_el1"  : "=r" (IsrEl1));
+  __asm__ volatile ("mrs %0, vbar_el2" : "=r" (VbarEl2));
+  BmBar (13, 0xFF00FFFFU); // CYAN: EL2 Lower-EL SError caught!
+  BmDrawHex64 (12, EsrEl2,               0xFFFF0000U); // RED:     ESR_EL2
+  BmDrawHex64 (13, ElrEl2,               0xFFFFFFFFU); // WHITE:   ELR_EL2
+  BmDrawHex64 (14, ElrEl2 - mKernelBase, 0xFF00FF00U); // GREEN:   ELR_EL2 RVA
+  BmDrawHex64 (15, FarEl2,               0xFFFFFF00U); // YELLOW:  FAR_EL2
+  BmDrawHex64 (16, IsrEl1,               0xFF00FFFFU); // CYAN:    ISR_EL1
+  BmDrawHex64 (17, VbarEl2,              0xFFFF00FFU); // MAGENTA: VBAR_EL2
+  __asm__ volatile ("msr daifset, #0xf" ::: "memory");
+  while (TRUE) { __asm__ volatile ("wfi"); }
+}
+
 STATIC VOID EFIAPI ZumaInbvHit (VOID) {
   UINT64  Phase, Lr;
 
@@ -1199,7 +1217,11 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
     __asm__ volatile ("mrs %0, vbar_el2" : "=r" (VbarEl2));
     if (VbarEl2 != 0) {
       volatile UINT32  *VecEl1 = (volatile UINT32 *)(UINTN)(VbarEl2 + 0x580ULL);
-      *VecEl1 = 0xD69F03E0U; // eret: absorb Lower-EL AArch64 SError
+      UINT64           Fn      = (UINT64)(UINTN)ZumaSErrorProbe;
+      VecEl1[0] = 0x58000041U; // ldr x1, [pc, #8]
+      VecEl1[1] = 0xD61F0020U; // br  x1
+      VecEl1[2] = (UINT32)(Fn & 0xFFFFFFFFULL);
+      VecEl1[3] = (UINT32)(Fn >> 32);
       __asm__ volatile (
         "dc civac, %0\n"
         "dsb sy\n"
