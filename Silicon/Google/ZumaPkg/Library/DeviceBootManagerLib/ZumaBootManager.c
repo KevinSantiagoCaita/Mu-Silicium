@@ -998,7 +998,6 @@ WriteBootExcStubSp (
 
 STATIC UINT64 mWinloadBase = 0;
 STATIC UINT64 mKernelBase  = 0;
-STATIC UINT64 mMvBase      = 0;
 
 STATIC
 VOID
@@ -1195,38 +1194,29 @@ STATIC VOID EFIAPI ZumaStage6PatchKernel (VOID) {
     }
   }
 
-  if (mMvBase != 0) {
-    volatile UINT32  *VecSp0 = (volatile UINT32 *)(UINTN)(mMvBase + 0x180ULL);
-    volatile UINT32  *VecEl2 = (volatile UINT32 *)(UINTN)(mMvBase + 0x380ULL);
-    volatile UINT32  *VecEl1 = (volatile UINT32 *)(UINTN)(mMvBase + 0x580ULL);
-    UINT64           Hcr;
-    *VecSp0 = 0xD69F03E0U; // eret: absorb Current-EL SP0 SError
-    *VecEl2 = 0xD69F03E0U; // eret: absorb Current-EL SPx SError
-    *VecEl1 = 0xD69F03E0U; // eret: absorb Lower-EL AArch64 SError
-    __asm__ volatile ("dc civac, %0" :: "r" (VecSp0) : "memory");
-    __asm__ volatile ("dc civac, %0" :: "r" (VecEl2) : "memory");
-    __asm__ volatile ("dc civac, %0" :: "r" (VecEl1) : "memory");
-    __asm__ volatile ("dsb sy" ::: "memory");
-    __asm__ volatile ("ic ivau, %0" :: "r" (VecSp0) : "memory");
-    __asm__ volatile ("ic ivau, %0" :: "r" (VecEl2) : "memory");
-    __asm__ volatile ("ic ivau, %0" :: "r" (VecEl1) : "memory");
-    __asm__ volatile ("dsb ish; isb" ::: "memory");
-    __asm__ volatile (
-      "mrs %0, hcr_el2\n"
-      "orr %0, %0, #(1 << 5)\n" // AMO = 1: route async SError to EL2
-      "msr hcr_el2, %0\n"
-      "isb\n"
-      "msr daifclr, #4\n"       // drain any pending SError at EL2
-      "dsb sy\n"
-      "isb\n"
-      "nop\n"
-      "nop\n"
-      "msr daifset, #4\n"
-      "isb\n"
-      : "=r" (Hcr)
-      :: "memory"
-      );
-    BmBar (12, 0xFFFF00FFU); // MAGENTA: SError drain finished, launching ntoskrnl!
+  {
+    UINT64  VbarEl2, Hcr;
+    __asm__ volatile ("mrs %0, vbar_el2" : "=r" (VbarEl2));
+    if (VbarEl2 != 0) {
+      volatile UINT32  *VecEl1 = (volatile UINT32 *)(UINTN)(VbarEl2 + 0x580ULL);
+      *VecEl1 = 0xD69F03E0U; // eret: absorb Lower-EL AArch64 SError
+      __asm__ volatile (
+        "dc civac, %0\n"
+        "dsb sy\n"
+        "ic iallu\n"
+        "dsb sy\n"
+        "isb\n"
+        :: "r" (VecEl1) : "memory"
+        );
+      __asm__ volatile (
+        "mrs %0, hcr_el2\n"
+        "orr %0, %0, #(1 << 5)\n" // AMO = 1: route async SError to EL2
+        "msr hcr_el2, %0\n"
+        "isb\n"
+        : "=r" (Hcr) :: "memory"
+        );
+      BmBar (12, 0xFFFF00FFU); // MAGENTA: VBAR_EL2+0x580 patched, launching ntoskrnl!
+    }
   }
 
   __asm__ volatile (
@@ -1387,7 +1377,6 @@ HookExitBootServices (
       __asm__ volatile ("mrs %0, id_aa64pfr0_el1" : "=r" (Pfr0));
       __asm__ volatile ("mrs %0, id_aa64pfr1_el1" : "=r" (Pfr1));
       MvBase = (mWinloadBase != 0) ? *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2E1428ULL) : 0;
-      mMvBase = MvBase;
       MvCtx  = (mWinloadBase != 0) ? *(volatile UINT64 *)(UINTN)(mWinloadBase + 0x2FB468ULL) : 0;
       MvFlag = (MvCtx != 0) ? (UINT64)(*(volatile UINT8 *)(UINTN)(MvCtx + 0x6CULL)) : 0xDEADULL;
       BmDrawHex64 (12, Lr,     0xFFFFFFFFU); // WHITE:   LR in winload
