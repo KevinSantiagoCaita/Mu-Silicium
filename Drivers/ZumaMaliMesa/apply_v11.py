@@ -276,6 +276,19 @@ PER_ARCH_FUNCS(12);""",
     )
 
     replace_once(
+        mesa / "src/panfrost/vulkan/panvk_physical_device.c",
+        """   case 10:
+   case 12:
+   case 13:
+      break;""",
+        """   case 10:
+   case 11:
+   case 12:
+   case 13:
+      break;""",
+    )
+
+    replace_once(
         mesa / "src/panfrost/vulkan/panvk_video_queue.c",
         """PANVK_VIDEO_QUERY_PER_ARCH(10);
 PANVK_VIDEO_QUERY_PER_ARCH(12);""",
