@@ -388,9 +388,9 @@ DeviceBootManagerPriorityBoot (
   return EFI_SUCCESS;
 }
 
+#ifdef ZUMA_DEBUG_LOGS
 STATIC volatile UINTN  mTimerTicks = 0;
 
-#ifdef ZUMA_DEBUG_LOGS
 STATIC
 BOOLEAN
 BmI2cWait (
