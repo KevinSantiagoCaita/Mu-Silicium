@@ -69,8 +69,8 @@ STATIC UINT8  mZumaDsdtAml[] = {
   'Z', 'U', 'M', 'A',                               // CreatorId
   0x01, 0x00, 0x00, 0x00,                           // CreatorRevision
 
-  // Scope (\_SB) — 0x10 PkgLen ... (body=343B: _SB_(4) + CPU0..CPU8(259) + USB0(80), total=345B -> 0x49, 0x15)
-  0x10, 0x49, 0x15,
+  // Scope (\_SB) — 0x10 PkgLen ... (body=418B: _SB_(4) + CPU0..CPU8(259) + USB0(80) + GPU0(75), total=420B -> 0x44, 0x1A)
+  0x10, 0x44, 0x1A,
   '_', 'S', 'B', '_',
 
   // Device (CPU0) — 0x5B 0x82 PkgLen "CPU0" (body=25B, total=26B -> 0x1A; total node=28B)
@@ -135,6 +135,31 @@ STATIC UINT8  mZumaDsdtAml[] = {
   // Extended Interrupt Descriptor (Level, ActiveHigh, Exclusive, Consumer) — 9 bytes
   0x89, 0x06, 0x00, 0x01, 0x01,
   0xB2, 0x01, 0x00, 0x00,                           // GSIV 434 (SPI 402 + 32)
+  // EndTag — 2 bytes
+  0x79, 0x00,
+
+  // Device (GPU0) — Mali-G715 CSF @ 0x1F000000 (size 0x480000), GSIVs 379/380/378
+  // 0x5B 0x82 PkgLen "GPU0" (body=71B, total=73B -> 0x49, 0x04; total node=75B)
+  0x5B, 0x82, 0x49, 0x04,
+  'G', 'P', 'U', '0',
+  // Name (_HID, "ZUMA0715") — 15 bytes
+  0x08, '_', 'H', 'I', 'D', 0x0D, 'Z', 'U', 'M', 'A', '0', '7', '1', '5', 0x00,
+  // Name (_UID, 0x00) — 6 bytes
+  0x08, '_', 'U', 'I', 'D', 0x00,
+  // Name (_CCA, 0x00) — 6 bytes
+  0x08, '_', 'C', 'C', 'A', 0x00,
+  // Name (_CRS, Buffer (31) { ... }) — 40 bytes
+  0x08, '_', 'C', 'R', 'S',
+  0x11, 0x22, 0x0A, 0x1F,                           // BufferOp, PkgLen=34, BytePrefix 31
+  // Memory32Fixed (ReadWrite, 0x1F000000, 0x00480000) — 12 bytes
+  0x86, 0x09, 0x00, 0x01,
+  0x00, 0x00, 0x00, 0x1F,                           // Base: 0x1F000000
+  0x00, 0x00, 0x48, 0x00,                           // Len:  0x00480000
+  // Extended Interrupt Descriptor (Level, ActiveHigh, Exclusive, Consumer), 3 IRQs — 17 bytes
+  0x89, 0x0E, 0x00, 0x01, 0x03,
+  0x7B, 0x01, 0x00, 0x00,                           // GSIV 379 (JOB, SPI 347 + 32)
+  0x7C, 0x01, 0x00, 0x00,                           // GSIV 380 (MMU, SPI 348 + 32)
+  0x7A, 0x01, 0x00, 0x00,                           // GSIV 378 (GPU, SPI 346 + 32)
   // EndTag — 2 bytes
   0x79, 0x00
 };

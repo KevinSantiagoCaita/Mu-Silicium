@@ -47,8 +47,10 @@ jobs:
           $ntddk = Get-ChildItem -Path "$kitRoot\Include" -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
           $sdkVer = $ntddk.Directory.Parent.Name
           $kmIncDir = "$kitRoot\Include\$sdkVer\km"
-          $sharedIncDir = "$kitRoot\Include\$sdkVer\shared"
+          $spec = Get-ChildItem -Path "$kitRoot\Include" -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          $sharedIncDir = $spec.DirectoryName
           $kmLibDir = "$kitRoot\Lib\$sdkVer\km\arm64"
+          Write-Host "sharedInc=$sharedIncDir"
 
           Write-Host "SDK=$sdkVer KMDF=$kmdfVer"
           Write-Host "kmInc=$kmIncDir"
