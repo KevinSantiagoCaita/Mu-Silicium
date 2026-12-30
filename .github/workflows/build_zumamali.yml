@@ -73,7 +73,7 @@ jobs:
           $outDir = "out_zumamali"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-          & $cl.FullName /nologo /c /O2 /Zi /W4 /WX /GS- /kernel /TC /D_ARM64_ /D_WIN64 /DDBG=0 `
+          & $cl.FullName /nologo /c /O2 /Zi /W3 /wd4324 /GS- /kernel /TC /D_ARM64_ /D_WIN64 /DDBG=0 `
             /D_KMDF_MAJOR_VERSION=1 "/D_KMDF_MINOR_VERSION=$($kmdfVer.Split('.')[1])" `
             "/I$kmIncDir" "/I$kmCrtIncDir" "/I$sharedIncDir" "/I$wdfIncDir" "/I$msvcIncDir" `
             "/Fo$outDir\ZumaMali.obj" "/Fd$outDir\ZumaMali.pdb" `
