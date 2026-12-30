@@ -17,37 +17,53 @@ jobs:
         with:
           submodules: false
 
-      - name: Ensure Windows WDK is installed
+      - name: Install WDK/SDK 10.0.26100 via NuGet
         shell: pwsh
         run: |
-          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
-          $dispLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "displib.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Select-Object -First 1
-          if (-not $dispLib) {
-            Write-Host "WDK displib.lib for arm64 not found, installing via choco..."
-            choco install windowsdriverkit11 -y --no-progress
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          if (-not (Get-Command nuget -ErrorAction SilentlyContinue)) {
+            choco install nuget.commandline -y --no-progress
           }
-          $dispLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "displib.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Select-Object -First 1
-          if (-not $dispLib) {
-            throw "displib.lib for km\arm64 still missing after WDK install!"
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          if ($LASTEXITCODE -ne 0) {
+            nuget install Microsoft.Windows.WDK.ARM64 -OutputDirectory wdk_pkgs -NonInteractive
           }
-          Write-Host "Found WDK displib.lib: $($dispLib.FullName)"
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.1 -OutputDirectory wdk_pkgs -NonInteractive
+          if ($LASTEXITCODE -ne 0) {
+            nuget install Microsoft.Windows.SDK.CPP -OutputDirectory wdk_pkgs -NonInteractive
+          }
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.1 -OutputDirectory wdk_pkgs -NonInteractive
+          if ($LASTEXITCODE -ne 0) {
+            nuget install Microsoft.Windows.SDK.CPP.arm64 -OutputDirectory wdk_pkgs -NonInteractive
+          }
+          Get-ChildItem wdk_pkgs -Directory | ForEach-Object { Write-Host "PKG: $($_.Name)" }
 
       - name: Build and test-sign ZumaMaliWddm (ARM64)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $wdkPkg = Get-ChildItem "wdk_pkgs" -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Select-Object -First 1
+          $sdkPkg = Get-ChildItem "wdk_pkgs" -Directory -Filter "Microsoft.Windows.SDK.CPP.*" | Where-Object { $_.Name -notmatch "arm64|x64|x86" } | Select-Object -First 1
+          if (-not $wdkPkg -or -not $sdkPkg) { throw "Missing NuGet WDK/SDK packages!" }
 
-          $ntddk = Get-ChildItem -Path "$kitRoot\Include" -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
-          $sdkVer = $ntddk.Directory.Parent.Name
-          $kmIncDir = "$kitRoot\Include\$sdkVer\km"
+          $ntddk = Get-ChildItem -Path $wdkPkg.FullName -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Select-Object -First 1
+          $kmIncDir = $ntddk.DirectoryName
           $kmCrtIncDir = "$kmIncDir\crt"
-          $spec = Get-ChildItem -Path "$kitRoot\Include" -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
-          $sharedIncDir = $spec.DirectoryName
-          $kmLibDir = "$kitRoot\Lib\$sdkVer\km\arm64"
-          $acpi = Get-ChildItem -Path "$kitRoot\Include" -Filter "acpiioct.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\acpiioct\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
-          $acpiSharedDir = if ($acpi) { $acpi.DirectoryName } else { "$kitRoot\Include\$sdkVer\shared" }
-          Write-Host "SDK=$sdkVer kmInc=$kmIncDir sharedInc=$sharedIncDir acpiShared=$acpiSharedDir kmLib=$kmLibDir"
+          $wdkVer = $ntddk.Directory.Parent.Name
+          $wdkSharedDir = "$($ntddk.Directory.Parent.FullName)\shared"
+
+          $spec = Get-ChildItem -Path $sdkPkg.FullName -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Select-Object -First 1
+          $sdkSharedDir = $spec.DirectoryName
+
+          $dispLib = Get-ChildItem -Path $wdkPkg.FullName -Filter "displib.lib" -Recurse | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Select-Object -First 1
+          $kmLibDir = $dispLib.DirectoryName
+
+          Write-Host "wdkVer=$wdkVer"
+          Write-Host "kmInc=$kmIncDir"
+          Write-Host "wdkShared=$wdkSharedDir"
+          Write-Host "sdkShared=$sdkSharedDir"
+          Write-Host "kmLib=$kmLibDir"
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -63,7 +79,6 @@ jobs:
           $outDir = "out_wddm"
           New-Item -ItemType Directory -Force -Path $objDir, $genDir, $outDir | Out-Null
 
-          # Generate gpuversion_build.h (matches RkgWriteVersionHeader in rk3588gpu.vcxproj)
           @"
           // gpuversion_build.h (generated by CI)
           #pragma once
@@ -71,7 +86,6 @@ jobs:
           #define GPU_DRIVER_BUILD_ID "zuma-g2a"
           "@ | Set-Content -Path "$genDir\gpuversion_build.h" -Encoding UTF8
 
-          # Parse ClCompile sources straight from rk3588gpu.vcxproj
           [xml]$proj = Get-Content "$drvDir\rk3588gpu.vcxproj"
           $cFiles = @()
           foreach ($ig in $proj.Project.ItemGroup) {
@@ -83,12 +97,17 @@ jobs:
           }
           Write-Host "Compiling $($cFiles.Count) C files..."
 
+          $incArgs = @("/I$drvDir", "/I$genDir", "/I$kmIncDir", "/I$kmCrtIncDir")
+          if (Test-Path $wdkSharedDir) { $incArgs += "/I$wdkSharedDir" }
+          if (Test-Path $sdkSharedDir) { $incArgs += "/I$sdkSharedDir" }
+          $incArgs += "/I$msvcIncDir"
+
           & $cl.FullName /nologo /c /MP /O2 /Oy- /Zi /W3 /wd4324 /GS- /kernel /TC /utf-8 `
             /D_ARM64_ /D_WIN64 /DDBG=0 /D_KERNEL_MODE `
             /DDXGKDDI_INTERFACE_VERSION=DXGKDDI_INTERFACE_VERSION_WDDM3_0 `
             /DRKG_DDI_LEVEL=30 /DRKG_WDDM=1 /DZUMA_MALI_G715=1 `
             /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 `
-            "/I$drvDir" "/I$genDir" "/I$kmIncDir" "/I$kmCrtIncDir" "/I$acpiSharedDir" "/I$sharedIncDir" "/I$msvcIncDir" `
+            @incArgs `
             "/Fo$objDir\" "/Fd$objDir\rk3588gpu.pdb" `
             @cFiles
           if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
@@ -110,14 +129,17 @@ jobs:
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Mu-Silicium ZumaMaliWddm Test" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(5)
           Export-Certificate -Cert $cert -FilePath "$outDir\ZumaWddmTest.cer" | Out-Null
 
-          $signtool = Get-ChildItem -Path "$kitRoot\bin" -Filter "signtool.exe" -Recurse | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
-          & $signtool sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\rk3588gpu.sys"
+          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $signtool = Get-ChildItem -Path "wdk_pkgs", "$kitRoot\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found!" }
+          & $signtool.FullName sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\rk3588gpu.sys"
           if ($LASTEXITCODE -ne 0) { throw "signtool failed for rk3588gpu.sys" }
 
-          $inf2cat = Get-ChildItem -Path "$kitRoot\bin" -Filter "inf2cat.exe" -Recurse | Sort-Object FullName -Descending | Select-Object -First 1
+          $inf2cat = Get-ChildItem -Path "wdk_pkgs", "$kitRoot\bin" -Filter "inf2cat.exe" -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $inf2cat) { throw "inf2cat.exe not found!" }
           & $inf2cat.FullName /driver:"$outDir" /os:10_VB_ARM64
           if ($LASTEXITCODE -ne 0) { throw "inf2cat failed" }
-          & $signtool sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\zuma_mali_wddm.cat"
+          & $signtool.FullName sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\zuma_mali_wddm.cat"
           if ($LASTEXITCODE -ne 0) { throw "signtool failed for zuma_mali_wddm.cat" }
 
           Get-ChildItem $outDir
