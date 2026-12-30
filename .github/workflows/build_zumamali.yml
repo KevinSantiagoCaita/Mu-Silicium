@@ -1,0 +1,108 @@
+name: Build ZumaMali ARM64 Driver
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'Drivers/ZumaMali/**'
+      - '.github/workflows/build_zumamali.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Ensure Windows WDK is installed
+        shell: pwsh
+        run: |
+          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $wdfLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "km\\arm64" } | Select-Object -First 1
+          if (-not $wdfLib) {
+            Write-Host "WDK KMDF arm64 libs not found, installing via choco..."
+            choco install windowsdriverkit11 -y --no-progress
+          }
+          $wdfLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "km\\arm64" } | Select-Object -First 1
+          if (-not $wdfLib) {
+            throw "WdfDriverEntry.lib for km\arm64 still missing after WDK install!"
+          }
+          Write-Host "Found WDK KMDF arm64 lib: $($wdfLib.FullName)"
+
+      - name: Build and test-sign ZumaMali.sys (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $wdfLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse | Where-Object { $_.FullName -match "km\\arm64" } | Sort-Object FullName -Descending | Select-Object -First 1
+          # e.g. ...\Lib\wdf\kmdf\arm64\1.33\WdfDriverEntry.lib
+          $wdfLibDir = $wdfLib.DirectoryName
+          $kmdfVer = $wdfLib.Directory.Name
+          $wdfIncDir = "$kitRoot\Include\wdf\kmdf\$kmdfVer"
+
+          $ntddk = Get-ChildItem -Path "$kitRoot\Include" -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          $sdkVer = $ntddk.Directory.Parent.Name
+          $kmIncDir = "$kitRoot\Include\$sdkVer\km"
+          $sharedIncDir = "$kitRoot\Include\$sdkVer\shared"
+          $kmLibDir = "$kitRoot\Lib\$sdkVer\km\arm64"
+
+          Write-Host "SDK=$sdkVer KMDF=$kmdfVer"
+          Write-Host "kmInc=$kmIncDir"
+          Write-Host "wdfInc=$wdfIncDir"
+          Write-Host "kmLib=$kmLibDir"
+          Write-Host "wdfLib=$wdfLibDir"
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) {
+            throw "Visual Studio ARM64 C++ tools not found!"
+          }
+          $cl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter "cl.exe" -Recurse | Where-Object { $_.FullName -match "Hostx64\\arm64\\cl\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          $link = Join-Path $cl.DirectoryName "link.exe"
+          Write-Host "cl=$($cl.FullName)"
+
+          $outDir = "out_zumamali"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          & $cl.FullName /nologo /c /O2 /Zi /W4 /WX /GS- /kernel /TC /D_ARM64_ /D_WIN64 /DDBG=0 `
+            /D_KMDF_MAJOR_VERSION=1 /D_KMDF_MINOR_VERSION=33 `
+            "/I$kmIncDir" "/I$sharedIncDir" "/I$wdfIncDir" `
+            "/Fo$outDir\ZumaMali.obj" "/Fd$outDir\ZumaMali.pdb" `
+            "Drivers\ZumaMali\ZumaMali.c"
+          if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:FxDriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF `
+            "/LIBPATH:$kmLibDir" "/LIBPATH:$wdfLibDir" `
+            "/OUT:$outDir\ZumaMali.sys" `
+            "$outDir\ZumaMali.obj" `
+            WdfDriverEntry.lib WdfLdr.lib ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib
+          if ($LASTEXITCODE -ne 0) { throw "link.exe failed" }
+
+          Copy-Item "Drivers\ZumaMali\ZumaMali.inf" "$outDir\ZumaMali.inf"
+
+          # Create self-signed test cert and sign driver + catalog
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Mu-Silicium ZumaMali Test" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath "$outDir\ZumaTest.cer" | Out-Null
+
+          $signtool = Get-ChildItem -Path "$kitRoot\bin" -Filter "signtool.exe" -Recurse | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\ZumaMali.sys"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for ZumaMali.sys" }
+
+          $inf2cat = Get-ChildItem -Path "$kitRoot\bin" -Filter "inf2cat.exe" -Recurse | Sort-Object FullName -Descending | Select-Object -First 1
+          if ($inf2cat) {
+            & $inf2cat.FullName /driver:"$outDir" /os:10_VB_ARM64
+            if (Test-Path "$outDir\ZumaMali.cat") {
+              & $signtool sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\ZumaMali.cat"
+            }
+          }
+
+          Get-ChildItem $outDir
+
+      - name: Upload ZumaMali ARM64 driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZumaMali-ARM64
+          path: out_zumamali/*
