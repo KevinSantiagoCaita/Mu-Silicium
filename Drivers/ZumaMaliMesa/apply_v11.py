@@ -374,6 +374,59 @@ void panfrost_cmdstream_screen_init_v12(struct panfrost_screen *screen);""",
       ((dev->arch == 10 || dev->arch == 11) && screen->gs_enabled);""",
     )
 
+    # D3D12 UMD (src/panfrost/d3d12/): add v11 (Mali-G715 / G615)
+    replace_once(
+        mesa / "src/panfrost/d3d12/d3d12_arch.h",
+        """#define D3D12_ARCH_V10 10
+#define D3D12_ARCH_V12 12""",
+        """#define D3D12_ARCH_V10 10
+#define D3D12_ARCH_V11 11
+#define D3D12_ARCH_V12 12""",
+    )
+    replace_once(
+        mesa / "src/panfrost/d3d12/d3d12_arch.h",
+        """#if PAN_ARCH == 10
+#define d3d12_per_arch(name) d3d12_arch_name(name, v10)
+#define D3D12_ARCH_VERSION "v10"
+#elif PAN_ARCH == 12""",
+        """#if PAN_ARCH == 10
+#define d3d12_per_arch(name) d3d12_arch_name(name, v10)
+#define D3D12_ARCH_VERSION "v10"
+#elif PAN_ARCH == 11
+#define d3d12_per_arch(name) d3d12_arch_name(name, v11)
+#define D3D12_ARCH_VERSION "v11"
+#elif PAN_ARCH == 12""",
+    )
+    replace_once(
+        mesa / "src/panfrost/d3d12/d3d12_arch.h",
+        """extern const struct d3d12_arch_funcs d3d12_v10_arch_funcs;
+#ifndef PAN_D3D12_V10_ONLY
+extern const struct d3d12_arch_funcs d3d12_v12_arch_funcs;""",
+        """extern const struct d3d12_arch_funcs d3d12_v10_arch_funcs;
+#ifndef PAN_D3D12_V10_ONLY
+extern const struct d3d12_arch_funcs d3d12_v11_arch_funcs;
+extern const struct d3d12_arch_funcs d3d12_v12_arch_funcs;""",
+    )
+    replace_once(
+        mesa / "src/panfrost/d3d12/d3d12_arch.h",
+        """   case D3D12_ARCH_V10:
+      return &d3d12_v10_arch_funcs;
+#ifndef PAN_D3D12_V10_ONLY
+   case D3D12_ARCH_V12:""",
+        """   case D3D12_ARCH_V10:
+      return &d3d12_v10_arch_funcs;
+#ifndef PAN_D3D12_V10_ONLY
+   case D3D12_ARCH_V11:
+      return &d3d12_v11_arch_funcs;
+   case D3D12_ARCH_V12:""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/d3d12/meson.build",
+        "d3d12_build_archs = d3d12_strip_arch_libs ? [10] : [10, 12, 13]",
+        "d3d12_build_archs = d3d12_strip_arch_libs ? [10] : [10, 11, 12, 13]",
+    )
+
 
 if __name__ == "__main__":
     main()
