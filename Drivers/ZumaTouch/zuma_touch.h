@@ -99,8 +99,8 @@ typedef struct _ZUMA_SPI_TEST_IN {
   uint32_t div_val;    /* 0..15 */
   uint32_t qch_val;    /* e.g. 0x2, 0x3, 0x6, 0x7 */
   uint32_t usi_opt;    /* e.g. 0x0, 0x2 */
-  uint32_t cs_mode;    /* 0 = manual CS (0), 1 = auto CS before CH_CFG, 2 = auto CS after CH_CFG */
-  uint32_t clk_cfg;    /* 0 = don't touch, non-zero = write to S3C_CLK_CFG (0x04) */
+  uint32_t cs_mode;    /* 0 = manual CS, 1 = auto CS pre, 2 = auto CS post, 99 = UART loopback */
+  uint32_t gate_val;   /* written to 0x2120, 0x20FC, 0x20BC (e.g. 0x0, 0x300000, 0x100000) */
   uint32_t pulse_usi;  /* 1 = pulse USI_CON 1->0 before SPI init */
   uint32_t do_goodix;  /* 1 = also run GoodixRead(0x10014, 16) */
 } ZUMA_SPI_TEST_IN;

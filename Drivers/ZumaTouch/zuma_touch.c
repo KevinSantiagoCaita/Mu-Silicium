@@ -654,42 +654,45 @@ static VOID EnableUsi2ClocksEx(
   ULONG MuxVal,
   ULONG DivVal,
   ULONG QchVal,
+  ULONG GateVal,
   ZUMA_SPI_TEST_OUT *OptOut
 ) {
   /*
    * Touch ONLY the exact verified USI2_HSI0 offsets from cal-if/zuma/cmucal-sfr.c
    * (CMU_HSI0 = 0x11000000). Never sweep!
    * Read-only: 0x0680 (PLL_CON0_MUX_CLKCMU_HSI0_PERI_USER), 0x0800 (CONTROLLER_OPTION).
+   * SAFETY: Always keep QCH CLOCK_REQ (bit 1) = 1 and NEVER gate PCLK (0x2100)!
    */
   PHYSICAL_ADDRESS Pa;
   PUCHAR Cmu;
-  static const ULONG GateOffs[4] = { 0x2120u, 0x20FCu, 0x2100u, 0x20BCu };
-  ULONG k, Spin;
+  ULONG Spin;
   ULONG Ipclk, Gate, Mux, Div, Qch, Pclk, Rst;
+
+  QchVal |= 0x2u;
 
   Pa.QuadPart = 0x11000000ULL;
   Cmu = (PUCHAR)MmMapIoSpace(Pa, 0x4000, MmNonCached);
   if (!Cmu) return;
 
-  /* 1. Ungate all 4 USI2 gates first (clear AUTO_CLKGATING, set CG_VAL | MANUAL) */
-  for (k = 0; k < 4u; k++) {
-    ULONG v = Rd32(Cmu, GateOffs[k]);
-    v &= ~(1u << 28);
-    v |= (1u << 21) | (1u << 20);
-    Wr32(Cmu, GateOffs[k], v);
-  }
+  /* 1. Keep PCLK (0x2100) ungated (never 0x00100000) */
+  Wr32(Cmu, 0x2100u, (GateVal != 0u) ? 0x00300000u : 0x00000000u);
 
-  /* 2. QCH_CON_USI2_HSI0_QCH */
+  /* 2. Apply GateVal to GATE (0x2120), IPCLK (0x20FC), RSTNSYNC (0x20BC) */
+  Wr32(Cmu, 0x2120u, GateVal);
+  Wr32(Cmu, 0x20FCu, GateVal);
+  Wr32(Cmu, 0x20BCu, GateVal);
+
+  /* 3. QCH_CON_USI2_HSI0_QCH (CLOCK_REQ guaranteed 1) */
   Wr32(Cmu, 0x30CCu, QchVal);
 
-  /* 3. MUX_CLK_HSI0_USI2 (0=PERI_USER, 1=OSCCLK_HSI0), AUTO_CLKGATING=0; wait BUSY==0 */
+  /* 4. MUX_CLK_HSI0_USI2 (0=PERI_USER, 1=OSCCLK_HSI0), AUTO_CLKGATING=0; wait BUSY==0 */
   Wr32(Cmu, 0x101Cu, MuxVal & 1u);
   for (Spin = 0; Spin < 1000u; Spin++) {
     if ((Rd32(Cmu, 0x101Cu) & (1u << 16)) == 0u) break;
     KeStallExecutionProcessor(1);
   }
 
-  /* 4. DIV_CLK_HSI0_USI2 (0..15), AUTO_CLKGATING=0; wait BUSY==0 */
+  /* 5. DIV_CLK_HSI0_USI2 (0..15), AUTO_CLKGATING=0; wait BUSY==0 */
   Wr32(Cmu, 0x181Cu, DivVal & 0xFu);
   for (Spin = 0; Spin < 1000u; Spin++) {
     if ((Rd32(Cmu, 0x181Cu) & (1u << 16)) == 0u) break;
@@ -726,8 +729,8 @@ static VOID EnableUsi2ClocksEx(
 }
 
 static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
-  /* Default: PERI_USER (0), div 10 (9 -> 40 MHz IPCLK -> 10 MHz SCLK), QCH = 0x6 */
-  EnableUsi2ClocksEx(Ext, 0u, 9u, 0x6u, NULL);
+  /* Default: OSCCLK_HSI0 (1), DIV=0, QCH=0x6, GateVal=0x00000000 (MANUAL=0, AUTO_CG=0) */
+  EnableUsi2ClocksEx(Ext, 1u, 0u, 0x6u, 0x00000000u, NULL);
 }
 
 static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI_TEST_OUT *Out) {
@@ -738,7 +741,62 @@ static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI
   BOOLEAN TimedOut = FALSE;
 
   RtlZeroMemory(Out, sizeof(*Out));
-  EnableUsi2ClocksEx(Ext, In->mux_val, In->div_val, In->qch_val, Out);
+  EnableUsi2ClocksEx(Ext, In->mux_val, In->div_val, In->qch_val, In->gate_val, Out);
+
+  /* Mode 99: USI2 UART internal loopback clock proof */
+  if (In->cs_mode == 99u) {
+    Wr32(Ext->SpiBase, USI_CON, 1u);
+    KeStallExecutionProcessor(10);
+    if (Ext->UsiBase) {
+      Wr32(Ext->UsiBase, ZUMA_USI_OFF, 0x1u); /* USI_SW_CONF_UART */
+      KeStallExecutionProcessor(5);
+    }
+    Wr32(Ext->SpiBase, USI_CON, 0u);
+    Wr32(Ext->SpiBase, USI_OPTION, In->usi_opt);
+    KeStallExecutionProcessor(10);
+
+    Wr32(Ext->SpiBase, 0x00u, 0x03u); /* ULCON: 8N1 */
+    Wr32(Ext->SpiBase, 0x08u, 0x06u); /* UFCON: reset FIFOs, FIFO off */
+    Wr32(Ext->SpiBase, 0x28u, 0x01u); /* UBRDIV = 1 */
+    Wr32(Ext->SpiBase, 0x2Cu, 0x00u); /* UFRACVAL = 0 */
+    Wr32(Ext->SpiBase, 0x04u, 0x25u); /* UCON: loopback (bit 5) + TX/RX poll */
+    KeStallExecutionProcessor(5);
+    Wr32(Ext->SpiBase, 0x20u, 0x5Au); /* UTXH = 0x5A */
+
+    for (Spin = 0; Spin < 5000u; Spin++) {
+      St = Rd32(Ext->SpiBase, 0x10u); /* UTRSTAT */
+      if ((St & 1u) != 0u) break;
+      KeStallExecutionProcessor(1);
+    }
+    Out->lb_status = St;
+    if ((St & 1u) != 0u) {
+      ULONG Rx = Rd32(Ext->SpiBase, 0x24u) & 0xFFu;
+      Out->loopback_rx = Rx;
+      Out->loopback_ok = (Rx == 0x5Au) ? 1u : 2u;
+    } else {
+      Out->loopback_ok = 0u;
+    }
+    for (i = 0; i < 12u; i++) {
+      if (i == 9u) {
+        Out->spi_regs[i] = 0u; /* skip 0x24 URXH */
+      } else {
+        Out->spi_regs[i] = Rd32(Ext->SpiBase, i * 4u);
+      }
+    }
+    Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+    Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+    Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+
+    /* Restore SPI mode cleanly */
+    Wr32(Ext->SpiBase, USI_CON, 1u);
+    KeStallExecutionProcessor(10);
+    if (Ext->UsiBase) {
+      Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+      KeStallExecutionProcessor(5);
+    }
+    Wr32(Ext->SpiBase, USI_CON, 0u);
+    return;
+  }
 
   if (In->pulse_usi) {
     Wr32(Ext->SpiBase, USI_CON, 1u);
@@ -751,10 +809,6 @@ static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI
   }
   Wr32(Ext->SpiBase, USI_OPTION, In->usi_opt);
   KeStallExecutionProcessor(10);
-
-  if (In->clk_cfg != 0u) {
-    Wr32(Ext->SpiBase, S3C_CLK_CFG, In->clk_cfg);
-  }
 
   SpiFlushFifo(Ext);
   Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK);
