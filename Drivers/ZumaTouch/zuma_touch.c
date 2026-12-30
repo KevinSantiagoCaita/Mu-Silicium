@@ -523,8 +523,8 @@ static VOID AcpmInitAndProbe(ZUMA_TOUCH_EXT *Ext) {
   }
 
   for (i = 0; i < NumChans; i++) {
-    ULONG Off = ChansOff + i * 0x4Cu;
-    if (Off + 0x4Cu > ZUMA_ACPM_SRAM_SIZE) break;
+    ULONG Off = ChansOff + i * 0x48u;
+    if (Off + 0x48u > ZUMA_ACPM_SRAM_SIZE) break;
     ULONG Id   = Rd32(Ext->SramBase, Off + 0x00u);
     ULONG Qlen = Rd32(Ext->SramBase, Off + 0x34u);
     ULONG Mlen = Rd32(Ext->SramBase, Off + 0x38u);
@@ -809,6 +809,22 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
       RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &Ext->Status, sizeof(ZUMA_TOUCH_STATUS));
       St = STATUS_SUCCESS;
       Info = sizeof(ZUMA_TOUCH_STATUS);
+    } else {
+      St = STATUS_BUFFER_TOO_SMALL;
+    }
+  } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_DUMP_ACPM) {
+    ULONG BaseOff = Ext->Status.acpm_chans_off;
+    if (!Ext->SramBase || BaseOff == 0 || BaseOff + 64u * sizeof(ULONG) > ZUMA_ACPM_SRAM_SIZE) {
+      St = STATUS_DEVICE_NOT_READY;
+    } else if (Sp->Parameters.DeviceIoControl.OutputBufferLength >= 64u * sizeof(ULONG) &&
+               Irp->AssociatedIrp.SystemBuffer != NULL) {
+      ULONG *Out = (ULONG *)Irp->AssociatedIrp.SystemBuffer;
+      ULONG idx;
+      for (idx = 0; idx < 64u; idx++) {
+        Out[idx] = Rd32(Ext->SramBase, BaseOff + idx * 4u);
+      }
+      St = STATUS_SUCCESS;
+      Info = 64u * sizeof(ULONG);
     } else {
       St = STATUS_BUFFER_TOO_SMALL;
     }
