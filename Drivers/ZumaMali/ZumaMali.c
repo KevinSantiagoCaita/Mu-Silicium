@@ -73,19 +73,19 @@ ZumaMaliSaveRegistryInfo(
     WDFKEY   Key = NULL;
     NTSTATUS Status;
 
-    DECLARE_CONST_UNICODE_STRING(ValGpuId, L"GpuId");
-    DECLARE_CONST_UNICODE_STRING(ValL2Features, L"L2Features");
-    DECLARE_CONST_UNICODE_STRING(ValTilerFeatures, L"TilerFeatures");
-    DECLARE_CONST_UNICODE_STRING(ValMemFeatures, L"MemFeatures");
-    DECLARE_CONST_UNICODE_STRING(ValMmuFeatures, L"MmuFeatures");
-    DECLARE_CONST_UNICODE_STRING(ValShaderLo, L"ShaderPresentLo");
-    DECLARE_CONST_UNICODE_STRING(ValShaderHi, L"ShaderPresentHi");
-    DECLARE_CONST_UNICODE_STRING(ValTilerLo, L"TilerPresentLo");
-    DECLARE_CONST_UNICODE_STRING(ValTilerHi, L"TilerPresentHi");
-    DECLARE_CONST_UNICODE_STRING(ValL2Lo, L"L2PresentLo");
-    DECLARE_CONST_UNICODE_STRING(ValL2Hi, L"L2PresentHi");
-    DECLARE_CONST_UNICODE_STRING(ValIrqCount, L"IrqCount");
-    DECLARE_CONST_UNICODE_STRING(ValMmioSize, L"MmioSize");
+    UNICODE_STRING ValGpuId         = RTL_CONSTANT_STRING(L"GpuId");
+    UNICODE_STRING ValL2Features    = RTL_CONSTANT_STRING(L"L2Features");
+    UNICODE_STRING ValTilerFeatures = RTL_CONSTANT_STRING(L"TilerFeatures");
+    UNICODE_STRING ValMemFeatures   = RTL_CONSTANT_STRING(L"MemFeatures");
+    UNICODE_STRING ValMmuFeatures   = RTL_CONSTANT_STRING(L"MmuFeatures");
+    UNICODE_STRING ValShaderLo      = RTL_CONSTANT_STRING(L"ShaderPresentLo");
+    UNICODE_STRING ValShaderHi      = RTL_CONSTANT_STRING(L"ShaderPresentHi");
+    UNICODE_STRING ValTilerLo       = RTL_CONSTANT_STRING(L"TilerPresentLo");
+    UNICODE_STRING ValTilerHi       = RTL_CONSTANT_STRING(L"TilerPresentHi");
+    UNICODE_STRING ValL2Lo          = RTL_CONSTANT_STRING(L"L2PresentLo");
+    UNICODE_STRING ValL2Hi          = RTL_CONSTANT_STRING(L"L2PresentHi");
+    UNICODE_STRING ValIrqCount      = RTL_CONSTANT_STRING(L"IrqCount");
+    UNICODE_STRING ValMmioSize      = RTL_CONSTANT_STRING(L"MmioSize");
 
     Status = WdfDriverOpenParametersRegistryKey(
         WdfGetDriver(),
@@ -256,7 +256,7 @@ ZumaMaliEvtDeviceAdd(
     WDF_IO_QUEUE_CONFIG          QueueConfig;
     WDFQUEUE                     Queue;
 
-    DECLARE_CONST_UNICODE_STRING(SymLink, L"\\DosDevices\\ZumaMali");
+    UNICODE_STRING SymLink = RTL_CONSTANT_STRING(L"\\DosDevices\\ZumaMali");
 
     UNREFERENCED_PARAMETER(Driver);
 
