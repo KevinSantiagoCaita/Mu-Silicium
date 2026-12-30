@@ -76,5 +76,10 @@ typedef struct _ZUMA_TOUCH_STATUS {
   uint32_t acpm_pmic_rxd0;
   uint32_t acpm_pmic_rxd1;
   uint32_t acpm_ch0_info;
+
+  uint32_t ldo4_before_after;
+  uint32_t ldo25_before_after;
+  uint32_t cmu_ipclk_after;
+  uint32_t cmu_gate_after;
 } ZUMA_TOUCH_STATUS;
 #pragma pack(pop)

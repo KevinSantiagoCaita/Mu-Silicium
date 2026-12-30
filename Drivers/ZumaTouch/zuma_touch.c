@@ -506,9 +506,127 @@ static VOID TouchPollThread(PVOID Context) {
   PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+static BOOLEAN AcpmPmicXfer(
+  ZUMA_TOUCH_EXT *Ext,
+  ULONG Ch2Desc,
+  UCHAR Type,
+  UCHAR Reg,
+  UCHAR Func,
+  UCHAR Val,
+  ULONG *OutRxd0,
+  ULONG *OutRxd1
+) {
+  static ULONG s_Seq = 0;
+  ULONG TxRearOff  = Rd32(Ext->SramBase, Ch2Desc + 0x10u);
+  ULONG TxFrontOff = Rd32(Ext->SramBase, Ch2Desc + 0x14u);
+  ULONG TxBaseOff  = Rd32(Ext->SramBase, Ch2Desc + 0x18u);
+  ULONG RxRearOff  = Rd32(Ext->SramBase, Ch2Desc + 0x28u);
+  ULONG RxFrontOff = Rd32(Ext->SramBase, Ch2Desc + 0x2Cu);
+  ULONG RxBaseOff  = Rd32(Ext->SramBase, Ch2Desc + 0x30u);
+  ULONG Qlen       = Rd32(Ext->SramBase, Ch2Desc + 0x34u);
+  ULONG Mlen       = Rd32(Ext->SramBase, Ch2Desc + 0x38u);
+  ULONG Front, NextFront, Slot, Spin;
+  ULONG Seq;
+
+  if (Qlen == 0 || Qlen > 64u || Mlen < 16u || Mlen > 64u ||
+      TxRearOff >= ZUMA_ACPM_SRAM_SIZE || TxFrontOff >= ZUMA_ACPM_SRAM_SIZE ||
+      TxBaseOff >= ZUMA_ACPM_SRAM_SIZE || RxRearOff >= ZUMA_ACPM_SRAM_SIZE ||
+      RxFrontOff >= ZUMA_ACPM_SRAM_SIZE || RxBaseOff >= ZUMA_ACPM_SRAM_SIZE ||
+      TxBaseOff + Qlen * Mlen > ZUMA_ACPM_SRAM_SIZE ||
+      RxBaseOff + Qlen * Mlen > ZUMA_ACPM_SRAM_SIZE) {
+    return FALSE;
+  }
+
+  s_Seq = (s_Seq % 63u) + 1u;
+  Seq = s_Seq;
+
+  Front = Rd32(Ext->SramBase, TxFrontOff);
+  NextFront = (Front + 1u) % Qlen;
+  Slot = TxBaseOff + Front * Mlen;
+
+  /* speedy_chan=0, type, reg, seq */
+  Wr32(Ext->SramBase, Slot + 0x00u, (Seq << 16) | ((ULONG)Type << 8) | (ULONG)Reg);
+  Wr32(Ext->SramBase, Slot + 0x04u, ((ULONG)Val << 8) | (ULONG)Func);
+  Wr32(Ext->SramBase, Slot + 0x08u, 0u);
+  Wr32(Ext->SramBase, Slot + 0x0Cu, 0u);
+  KeMemoryBarrier();
+  Wr32(Ext->SramBase, TxFrontOff, NextFront);
+  KeMemoryBarrier();
+  Wr32(Ext->MboxBase, EXYNOS_MBOX_INTGR1, (1u << 2));
+
+  for (Spin = 0; Spin < 2500u; Spin++) {
+    ULONG RxFront = Rd32(Ext->SramBase, RxFrontOff);
+    ULONG RxRear  = Rd32(Ext->SramBase, RxRearOff);
+    if (RxFront != RxRear) {
+      ULONG RSlot = RxBaseOff + RxRear * Mlen;
+      ULONG R0 = Rd32(Ext->SramBase, RSlot + 0x00u);
+      ULONG R1 = Rd32(Ext->SramBase, RSlot + 0x04u);
+      Wr32(Ext->SramBase, RxRearOff, RxFront);
+      if (OutRxd0) *OutRxd0 = R0;
+      if (OutRxd1) *OutRxd1 = R1;
+      return TRUE;
+    }
+    KeStallExecutionProcessor(20);
+  }
+  return FALSE;
+}
+
+static VOID EnableLdoIfOff(ZUMA_TOUCH_EXT *Ext, ULONG Ch2Desc, UCHAR Reg, uint32_t *OutLog, BOOLEAN *TurnedOn) {
+  ULONG R0 = 0, R1 = 0;
+  UCHAR Before = 0, After = 0;
+  if (!AcpmPmicXfer(Ext, Ch2Desc, 1u /* S2MPG14_PM */, Reg, 0u /* READ */, 0u, &R0, &R1)) {
+    *OutLog = 0xFFFFFFFFu;
+    return;
+  }
+  Before = (UCHAR)((R1 >> 8) & 0xFFu);
+  After = Before;
+  if ((Before & 0xC0u) != 0xC0u) {
+    UCHAR Want = (UCHAR)(Before | 0xC0u);
+    if (AcpmPmicXfer(Ext, Ch2Desc, 1u, Reg, 1u /* WRITE */, Want, &R0, &R1)) {
+      *TurnedOn = TRUE;
+      if (AcpmPmicXfer(Ext, Ch2Desc, 1u, Reg, 0u /* READ */, 0u, &R0, &R1)) {
+        After = (UCHAR)((R1 >> 8) & 0xFFu);
+      }
+    }
+  }
+  *OutLog = ((uint32_t)Before << 16) | (uint32_t)After;
+}
+
+static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
+  /*
+   * Touch ONLY the 6 exact USI2_HSI0 offsets from cal-if/zuma/cmucal-sfr.c
+   * (CMU_HSI0 = 0x11000000). Never sweep!
+   */
+  PHYSICAL_ADDRESS Pa;
+  PUCHAR Cmu;
+  static const ULONG GateOffs[4] = { 0x2120u, 0x20FCu, 0x2100u, 0x20BCu };
+  ULONG k;
+
+  Pa.QuadPart = 0x11000000ULL;
+  Cmu = (PUCHAR)MmMapIoSpace(Pa, 0x4000, MmNonCached);
+  if (!Cmu) return;
+
+  /* MUX_CLK_HSI0_USI2 = OSCCLK (0), DIV_CLK_HSI0_USI2 = div 3 (2) -> ~8.2 MHz */
+  Wr32(Cmu, 0x101Cu, 0u);
+  Wr32(Cmu, 0x181Cu, 2u);
+  for (k = 0; k < 4u; k++) {
+    ULONG v = Rd32(Cmu, GateOffs[k]);
+    v &= ~(1u << 28); /* disable auto clock gating */
+    v |= (1u << 21) | (1u << 20); /* CG_VAL=1, MANUAL=1 */
+    Wr32(Cmu, GateOffs[k], v);
+  }
+  KeStallExecutionProcessor(20);
+  Ext->Status.cmu_ipclk_after = Rd32(Cmu, 0x20FCu);
+  Ext->Status.cmu_gate_after  = Rd32(Cmu, 0x2120u);
+
+  MmUnmapIoSpace(Cmu, 0x4000);
+}
+
 static VOID AcpmInitAndProbe(ZUMA_TOUCH_EXT *Ext) {
   ULONG ChansOff, NumChans, i;
   ULONG Ch2Desc = 0;
+  ULONG R0 = 0, R1 = 0;
+  BOOLEAN TurnedOn = FALSE;
 
   if (!Ext->MboxBase || !Ext->SramBase) return;
 
@@ -542,58 +660,22 @@ static VOID AcpmInitAndProbe(ZUMA_TOUCH_EXT *Ext) {
     return;
   }
 
-  {
-    ULONG TxRearOff  = Rd32(Ext->SramBase, Ch2Desc + 0x10u);
-    ULONG TxFrontOff = Rd32(Ext->SramBase, Ch2Desc + 0x14u);
-    ULONG TxBaseOff  = Rd32(Ext->SramBase, Ch2Desc + 0x18u);
-    ULONG RxRearOff  = Rd32(Ext->SramBase, Ch2Desc + 0x28u);
-    ULONG RxFrontOff = Rd32(Ext->SramBase, Ch2Desc + 0x2Cu);
-    ULONG RxBaseOff  = Rd32(Ext->SramBase, Ch2Desc + 0x30u);
-    ULONG Qlen       = Rd32(Ext->SramBase, Ch2Desc + 0x34u);
-    ULONG Mlen       = Rd32(Ext->SramBase, Ch2Desc + 0x38u);
+  if (AcpmPmicXfer(Ext, Ch2Desc, 0u, 0x00u, 0u, 0u, &R0, &R1)) {
+    Ext->Status.acpm_pmic_ok = 1u;
+    Ext->Status.acpm_pmic_rxd0 = R0;
+    Ext->Status.acpm_pmic_rxd1 = R1;
+  } else {
+    Ext->Status.acpm_pmic_ok = 2u;
+    return;
+  }
 
-    if (Qlen == 0 || Qlen > 64u || Mlen < 16u || Mlen > 64u ||
-        TxRearOff >= ZUMA_ACPM_SRAM_SIZE || TxFrontOff >= ZUMA_ACPM_SRAM_SIZE ||
-        TxBaseOff >= ZUMA_ACPM_SRAM_SIZE || RxRearOff >= ZUMA_ACPM_SRAM_SIZE ||
-        RxFrontOff >= ZUMA_ACPM_SRAM_SIZE || RxBaseOff >= ZUMA_ACPM_SRAM_SIZE ||
-        TxBaseOff + Qlen * Mlen > ZUMA_ACPM_SRAM_SIZE ||
-        RxBaseOff + Qlen * Mlen > ZUMA_ACPM_SRAM_SIZE) {
-      Ext->Status.acpm_pmic_ok = 3u;
-      return;
-    }
-
-    {
-      ULONG Front = Rd32(Ext->SramBase, TxFrontOff);
-      ULONG NextFront = (Front + 1u) % Qlen;
-      ULONG Slot = TxBaseOff + Front * Mlen;
-      ULONG Spin;
-
-      /* Read-only ACPM_PMIC_READ: speedy_chan=0, type=0, reg=0x00, seq=1 */
-      Wr32(Ext->SramBase, Slot + 0x00u, (1u << 16));
-      Wr32(Ext->SramBase, Slot + 0x04u, 0u);
-      Wr32(Ext->SramBase, Slot + 0x08u, 0u);
-      Wr32(Ext->SramBase, Slot + 0x0Cu, 0u);
-      KeMemoryBarrier();
-      Wr32(Ext->SramBase, TxFrontOff, NextFront);
-      KeMemoryBarrier();
-      /* Ring AP2APM doorbell for channel 2 */
-      Wr32(Ext->MboxBase, EXYNOS_MBOX_INTGR1, (1u << 2));
-
-      for (Spin = 0; Spin < 2500u; Spin++) {
-        ULONG RxFront = Rd32(Ext->SramBase, RxFrontOff);
-        ULONG RxRear  = Rd32(Ext->SramBase, RxRearOff);
-        if (RxFront != RxRear) {
-          ULONG RSlot = RxBaseOff + RxRear * Mlen;
-          Ext->Status.acpm_pmic_rxd0 = Rd32(Ext->SramBase, RSlot + 0x00u);
-          Ext->Status.acpm_pmic_rxd1 = Rd32(Ext->SramBase, RSlot + 0x04u);
-          Wr32(Ext->SramBase, RxRearOff, RxFront);
-          Ext->Status.acpm_pmic_ok = 1u;
-          return;
-        }
-        KeStallExecutionProcessor(20);
-      }
-      Ext->Status.acpm_pmic_ok = 2u; /* timeout */
-    }
+  /* Enable S2MPG14 LDO4M (AVDD 3.3V) and LDO25M (VDD 1.8V) if not already ON */
+  EnableLdoIfOff(Ext, Ch2Desc, 0x2Eu, &Ext->Status.ldo4_before_after, &TurnedOn);
+  EnableLdoIfOff(Ext, Ch2Desc, 0x43u, &Ext->Status.ldo25_before_after, &TurnedOn);
+  if (TurnedOn) {
+    LARGE_INTEGER Delay;
+    Delay.QuadPart = -150000LL; /* 15 ms rail settle */
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
   }
 }
 
@@ -643,6 +725,7 @@ static VOID StartHardware(ZUMA_TOUCH_EXT *Ext) {
     Wr32(Ext->PinPBase, 0x44, Dat | (1u << 2));
   }
 
+  EnableUsi2Clocks(Ext);
   if (!SpiInit(Ext)) return;
 
   /* Internal SPI self-loopback test (proves ipclk_spi is running) */
