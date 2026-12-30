@@ -1,8 +1,4 @@
 <panxml arch="11">
-  <aggregate name="Framebuffer" align="64">
-    <section name="Parameters" offset="0" type="Framebuffer Parameters" />
-    <section name="Padding" offset="64" type="Framebuffer Padding" />
-  </aggregate>
   <enum name="Attribute Type">
     <value name="1D" value="1" />
     <value name="1D POT Divisor" value="2" />
@@ -2047,4 +2043,8 @@
     <field name="Destination" size="8" start="48" type="uint" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
   </struct>
+  <aggregate name="Framebuffer" align="64">
+    <section name="Parameters" offset="0" type="Framebuffer Parameters" />
+    <section name="Padding" offset="64" type="Framebuffer Padding" />
+  </aggregate>
 </panxml>
