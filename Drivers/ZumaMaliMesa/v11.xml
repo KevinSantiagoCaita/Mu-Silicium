@@ -531,6 +531,7 @@
     <value name="DCD0" value="57" />
     <value name="DCD1" value="58" />
     <value name="PRIMITIVE_SIZE" value="60" />
+    <value name="TILER_FLAGS2" value="61" />
   </enum>
   <enum name="FRAGMENT SR">
     <value name="FBD_POINTER" value="40" />
@@ -1888,7 +1889,7 @@
     <field name="Back value mask" size="8" start="1:24" type="hex" />
     <field name="Front reference value" size="8" start="2:0" type="hex" />
     <field name="Back reference value" size="8" start="2:8" type="hex" />
-    <field name="Shader read only Z/S" size="1" start="4:21" type="bool" />
+    <field name="Separated Dependency Tracking" size="1" start="4:21" type="bool" />
     <field name="Depth cull enable" size="1" start="4:22" type="bool" default="true" />
     <field name="Depth clamp mode" size="2" start="4:23" type="Depth Clamp Mode" default="[0, 1]" />
     <field name="Depth source" size="2" start="4:25" type="Depth Source" default="Fixed function" />
@@ -1935,6 +1936,8 @@
   <struct name="DCD Flags 2" size="1">
     <field name="Read mask" size="12" start="0" type="hex" />
     <field name="Write mask" size="12" start="12" type="hex" />
+    <field name="No Shader Stencil Read" size="1" start="24" type="bool" />
+    <field name="No Shader Depth Read" size="1" start="25" type="bool" />
   </struct>
   <struct name="Draw" align="64">
     <field name="Flags 0" size="32" start="0:0" type="DCD Flags 0" />
@@ -2042,6 +2045,11 @@
     <field name="Source 0" size="8" start="40" type="uint" />
     <field name="Destination" size="8" start="48" type="uint" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="Primitive Flags 2" size="1">
+    <field name="VRS Draw Rate" size="4" start="0:0" type="VRS Draw Rate" default="1x1" />
+    <field name="VRS Combiner 0" size="3" start="0:4" type="VRS Combiner" default="Keep" />
+    <field name="VRS Combiner 1" size="3" start="0:7" type="VRS Combiner" default="Keep" />
   </struct>
   <aggregate name="Framebuffer" align="64">
     <section name="Parameters" offset="0" type="Framebuffer Parameters" />
