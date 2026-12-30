@@ -97,13 +97,14 @@ jobs:
           }
           Write-Host "Compiling $($cFiles.Count) C files..."
 
-          $incArgs = @("/I$drvDir", "/I$genDir", "/I$kmIncDir", "/I$kmCrtIncDir")
+          $incArgs = @("/I$genDir", "/I$kmIncDir", "/I$kmCrtIncDir")
           if (Test-Path $wdkSharedDir) { $incArgs += "/I$wdkSharedDir" }
           if (Test-Path $sdkSharedDir) { $incArgs += "/I$sdkSharedDir" }
           $incArgs += "/I$msvcIncDir"
+          $incArgs += "/I$drvDir"
 
           & $cl.FullName /nologo /c /MP /O2 /Oy- /Zi /W3 /wd4324 /GS- /kernel /TC /utf-8 `
-            /D_ARM64_ /D_WIN64 /DDBG=0 /D_KERNEL_MODE `
+            /D_ARM64_ /D_WIN64 /DDBG=0 /DWINNT=1 /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DNTDDI_VERSION=0x0A000010 `
             /DDXGKDDI_INTERFACE_VERSION=DXGKDDI_INTERFACE_VERSION_WDDM3_0 `
             /DRKG_DDI_LEVEL=30 /DRKG_WDDM=1 /DZUMA_MALI_G715=1 `
             /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 `
