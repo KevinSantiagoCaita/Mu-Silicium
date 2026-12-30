@@ -19,7 +19,6 @@
 
 /* Physical addresses from shiba_live.dtb */
 #define ZUMA_SPI20_PA       0x111D0000ULL
-#define ZUMA_CMU_HSI0_PA    0x11000000ULL
 #define ZUMA_USI_PAGE_PA    0x11021000ULL
 #define ZUMA_USI_OFF        0x01Cu
 #define ZUMA_PINCTRL_N_PA   0x15060000ULL
@@ -166,7 +165,6 @@ typedef struct _ZUMA_TOUCH_EXT {
   BOOLEAN            SymLinkCreated;
 
   PUCHAR             SpiBase;
-  PUCHAR             CmuBase;
   PUCHAR             UsiBase;
   PUCHAR             PinNBase;
   PUCHAR             PinPBase;
@@ -509,8 +507,6 @@ static VOID StartHardware(ZUMA_TOUCH_EXT *Ext) {
 
   Pa.QuadPart = ZUMA_SPI20_PA;
   Ext->SpiBase = (PUCHAR)MmMapIoSpace(Pa, 0x1000, MmNonCached);
-  Pa.QuadPart = ZUMA_CMU_HSI0_PA;
-  Ext->CmuBase = (PUCHAR)MmMapIoSpace(Pa, 0x3000, MmNonCached);
   Pa.QuadPart = ZUMA_USI_PAGE_PA;
   Ext->UsiBase = (PUCHAR)MmMapIoSpace(Pa, 0x1000, MmNonCached);
   Pa.QuadPart = ZUMA_PINCTRL_N_PA;
@@ -609,7 +605,6 @@ static VOID StopHardware(ZUMA_TOUCH_EXT *Ext) {
     Ext->VhfStarted = FALSE;
   }
   if (Ext->SpiBase)  { MmUnmapIoSpace(Ext->SpiBase, 0x1000);  Ext->SpiBase = NULL; }
-  if (Ext->CmuBase)  { MmUnmapIoSpace(Ext->CmuBase, 0x3000);  Ext->CmuBase = NULL; }
   if (Ext->UsiBase)  { MmUnmapIoSpace(Ext->UsiBase, 0x1000);  Ext->UsiBase = NULL; }
   if (Ext->PinNBase) { MmUnmapIoSpace(Ext->PinNBase, 0x1000); Ext->PinNBase = NULL; }
   if (Ext->PinPBase) { MmUnmapIoSpace(Ext->PinPBase, 0x1000); Ext->PinPBase = NULL; }
@@ -708,21 +703,6 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
       RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &Ext->Status, sizeof(ZUMA_TOUCH_STATUS));
       St = STATUS_SUCCESS;
       Info = sizeof(ZUMA_TOUCH_STATUS);
-    } else {
-      St = STATUS_BUFFER_TOO_SMALL;
-    }
-  } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_DUMP_CMU) {
-    if (!Ext->CmuBase) {
-      St = STATUS_DEVICE_NOT_READY;
-    } else if (Sp->Parameters.DeviceIoControl.OutputBufferLength >= 96 * sizeof(ULONG) &&
-               Irp->AssociatedIrp.SystemBuffer != NULL) {
-      ULONG *Out = (ULONG *)Irp->AssociatedIrp.SystemBuffer;
-      ULONG idx;
-      for (idx = 0; idx < 16; idx++) Out[idx]      = Rd32(Ext->CmuBase, 0x1000u + idx * 4u);
-      for (idx = 0; idx < 16; idx++) Out[16 + idx] = Rd32(Ext->CmuBase, 0x1800u + idx * 4u);
-      for (idx = 0; idx < 64; idx++) Out[32 + idx] = Rd32(Ext->CmuBase, 0x2000u + idx * 4u);
-      St = STATUS_SUCCESS;
-      Info = 96 * sizeof(ULONG);
     } else {
       St = STATUS_BUFFER_TOO_SMALL;
     }
