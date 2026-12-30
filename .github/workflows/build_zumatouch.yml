@@ -1,0 +1,105 @@
+name: Build ZumaTouch ARM64 Driver
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'Drivers/ZumaTouch/**'
+      - '.github/workflows/build_zumatouch.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Install WDK/SDK 10.0.26100 via NuGet
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          if (-not (Get-Command nuget -ErrorAction SilentlyContinue)) {
+            choco install nuget.commandline -y --no-progress
+          }
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.1 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.1 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build and test-sign ZumaTouch (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wdkPkg = Get-ChildItem "wdk_pkgs" -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Select-Object -First 1
+          $sdkPkg = Get-ChildItem "wdk_pkgs" -Directory -Filter "Microsoft.Windows.SDK.CPP.*" | Where-Object { $_.Name -notmatch "arm64|x64|x86" } | Select-Object -First 1
+          if (-not $wdkPkg -or -not $sdkPkg) { throw "Missing NuGet WDK/SDK packages!" }
+
+          $ntddk = Get-ChildItem -Path $wdkPkg.FullName -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Select-Object -First 1
+          $kmIncDir = $ntddk.DirectoryName
+          $kmCrtIncDir = "$kmIncDir\crt"
+          $wdkSharedDir = "$($ntddk.Directory.Parent.FullName)\shared"
+
+          $spec = Get-ChildItem -Path $sdkPkg.FullName -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Select-Object -First 1
+          $sdkSharedDir = $spec.DirectoryName
+
+          $vhfLib = Get-ChildItem -Path $wdkPkg.FullName -Filter "vhfkm.lib" -Recurse | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Select-Object -First 1
+          if (-not $vhfLib) { throw "vhfkm.lib not found in WDK ARM64 package!" }
+          $kmLibDir = $vhfLib.DirectoryName
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio ARM64 C++ tools not found!" }
+          $cl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter "cl.exe" -Recurse | Where-Object { $_.FullName -match "Hostx64\\arm64\\cl\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          $link = Join-Path $cl.DirectoryName "link.exe"
+          $msvcIncDir = Join-Path $cl.Directory.Parent.Parent.Parent.FullName "include"
+
+          $drvDir = "Drivers\ZumaTouch"
+          $objDir = "obj_touch"
+          $outDir = "out_touch"
+          New-Item -ItemType Directory -Force -Path $objDir, $outDir | Out-Null
+
+          & $cl.FullName /nologo /c /O2 /Oy- /Zi /W3 /wd4324 /GS- /kernel /TC /utf-8 `
+            /D_ARM64_ /D_WIN64 /DDBG=0 /DWINNT=1 /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DNTDDI_VERSION=0x0A000010 `
+            /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 `
+            "/I$kmIncDir" "/I$kmCrtIncDir" "/I$wdkSharedDir" "/I$sdkSharedDir" "/I$msvcIncDir" "/I$drvDir" `
+            "/Fo$objDir\zuma_touch.obj" "/Fd$objDir\ZumaTouch.pdb" `
+            "$drvDir\zuma_touch.c"
+          if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:GsDriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF `
+            "/LIBPATH:$kmLibDir" `
+            "/OUT:$outDir\ZumaTouch.sys" `
+            "/PDB:$outDir\ZumaTouch.pdb" `
+            "$objDir\zuma_touch.obj" `
+            ntoskrnl.lib hal.lib vhfkm.lib BufferOverflowFastFailK.lib
+          if ($LASTEXITCODE -ne 0) { throw "link.exe failed with exit code $LASTEXITCODE" }
+
+          Copy-Item "$drvDir\zuma_touch.inf" "$outDir\zuma_touch.inf"
+
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Mu-Silicium ZumaTouch Test" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath "$outDir\zuma_touch_test.cer" | Out-Null
+
+          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $signtool = Get-ChildItem -Path "wdk_pkgs", "$kitRoot\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found!" }
+          & $signtool.FullName sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\ZumaTouch.sys"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for ZumaTouch.sys" }
+
+          $inf2cat = Get-ChildItem -Path "wdk_pkgs", "$kitRoot\bin" -Filter "inf2cat.exe" -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $inf2cat) { throw "inf2cat.exe not found!" }
+          & $inf2cat.FullName /driver:"$outDir" /os:10_VB_ARM64
+          if ($LASTEXITCODE -ne 0) { throw "inf2cat failed" }
+          & $signtool.FullName sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\zuma_touch.cat"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for zuma_touch.cat" }
+
+          Get-ChildItem $outDir
+
+      - name: Upload ZumaTouch ARM64 driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZumaTouch-ARM64
+          path: out_touch/*

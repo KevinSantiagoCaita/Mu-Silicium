@@ -1,0 +1,59 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=HIDClass
+ClassGuid={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider=%ProviderName%
+CatalogFile=zuma_touch.cat
+DriverVer=12/30/2026,1.0.0.1
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+ZumaTouch.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%DeviceDesc%=ZumaTouch_Device, ROOT\ZUMATOUCH
+
+[ZumaTouch_Device.NT]
+CopyFiles=ZumaTouch_CopyFiles
+
+[ZumaTouch_Device.NT.HW]
+AddReg=ZumaTouch_HW_AddReg
+
+[ZumaTouch_HW_AddReg]
+HKR,,"LowerFilters",0x00010000,"vhf"
+
+[ZumaTouch_CopyFiles]
+ZumaTouch.sys
+
+[ZumaTouch_Device.NT.Services]
+AddService = ZumaTouch,0x00000002,ZumaTouch_Service_Inst
+AddService = vhf,,Vhf_Service_Inst
+
+[ZumaTouch_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\ZumaTouch.sys
+
+[Vhf_Service_Inst]
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %12%\vhf.sys
+
+[Strings]
+ProviderName     = "Project Elysium"
+ManufacturerName = "Google"
+DiskName         = "ZumaTouch Installation Disk"
+DeviceDesc       = "Pixel 8 Goodix Berlin-D Touchscreen (VHF)"
+ServiceDesc      = "Pixel 8 Goodix Berlin-D Touchscreen Driver"

@@ -1,0 +1,700 @@
+/*
+ * ZumaTouch.sys — Pixel 8 (shiba, Tensor G3 zuma) Goodix Berlin-D SPI
+ * touchscreen WDM + VHF driver (Stage T1: hardware probe + multitouch HID).
+ *
+ * Verified hardware map from shiba_live.dtb:
+ *   SPI20 (S3C64XX): 0x111D0000 (0x1000) in pd-hsi0
+ *   USI sysreg_hsi0: 0x11020000 + 0x101C (0x1102101C)
+ *   ts_irq:          gpn0[0]  (/pinctrl@15060000)
+ *   ts_reset:        gpp21[2] (/pinctrl@10C40000)
+ *   Touch IC:        goodix,brl-d (SPI Mode 0, 8-bit, 0xF0/0xF1, 3 dummy bytes)
+ *   Resolution:      1080 x 2400 (0..1079 x 0..2399), up to 10 contacts
+ */
+
+#include <ntddk.h>
+#include <vhf.h>
+#include "zuma_touch.h"
+
+#define ZUMA_TOUCH_POOL_TAG 'mTuZ'
+
+/* Physical addresses from shiba_live.dtb */
+#define ZUMA_SPI20_PA       0x111D0000ULL
+#define ZUMA_USI_PAGE_PA    0x11021000ULL
+#define ZUMA_USI_OFF        0x01Cu
+#define ZUMA_PINCTRL_N_PA   0x15060000ULL
+#define ZUMA_PINCTRL_P_PA   0x10C40000ULL
+
+/* Samsung Exynos S3C64XX SPI register offsets */
+#define S3C_CH_CFG          0x00u
+#define S3C_MODE_CFG        0x08u
+#define S3C_CS_REG          0x0Cu
+#define S3C_SPI_INT_EN      0x10u
+#define S3C_SPI_STATUS      0x14u
+#define S3C_SPI_TX_DATA     0x18u
+#define S3C_SPI_RX_DATA     0x1Cu
+#define S3C_PACKET_CNT      0x20u
+#define S3C_PENDING_CLR     0x24u
+#define S3C_SWAP_CFG        0x28u
+#define S3C_FB_CLK_SEL      0x2Cu
+
+#define S3C_CH_TX_ON        (1u << 0)
+#define S3C_CH_RX_ON        (1u << 1)
+#define S3C_CH_SW_RST       (1u << 5)
+#define S3C_CH_SLAVE        (1u << 4)
+#define S3C_CS_SIG_INACT    (1u << 0)
+#define S3C_RX_FIFO_LVL(st) (((st) >> 15) & 0x1FFu)
+#define S3C_TX_FIFO_LVL(st) (((st) >> 6) & 0x1FFu)
+
+/* Goodix Berlin-D constants */
+#define GOODIX_SPI_WRITE_FLAG      0xF0u
+#define GOODIX_SPI_READ_FLAG       0xF1u
+#define GOODIX_SPI_READ_DUMMY_D    3u
+#define GOODIX_SPI_READ_PREFIX_D   (1u + 4u + GOODIX_SPI_READ_DUMMY_D) /* 8 */
+#define GOODIX_FW_VER_ADDR_D       0x10014u
+#define GOODIX_IC_INFO_ADDR_D      0x10070u
+#define GOODIX_IC_INFO_MAX_LEN     1024u
+#define GOODIX_TOUCH_EVENT_BIT     0x80u
+#define GOODIX_MAX_TOUCH           10u
+
+#define PANEL_MAX_X                1079u
+#define PANEL_MAX_Y                2399u
+
+#define REPORT_ID_TOUCH            0x01u
+#define REPORT_ID_MAX_COUNT        0x02u
+
+/* Windows Precision Multitouch HID Report Descriptor (10 fingers, 1080x2400) */
+#define TOUCH_CONTACT_DESC \
+  0x05, 0x0D,       /* Usage Page (Digitizers) */ \
+  0x09, 0x22,       /* Usage (Finger) */ \
+  0xA1, 0x02,       /* Collection (Logical) */ \
+  0x09, 0x42,       /*   Usage (Tip Switch) */ \
+  0x15, 0x00,       /*   Logical Minimum (0) */ \
+  0x25, 0x01,       /*   Logical Maximum (1) */ \
+  0x75, 0x01,       /*   Report Size (1) */ \
+  0x95, 0x01,       /*   Report Count (1) */ \
+  0x81, 0x02,       /*   Input (Data, Var, Abs) */ \
+  0x95, 0x07,       /*   Report Count (7) - Padding */ \
+  0x81, 0x03,       /*   Input (Const, Var, Abs) */ \
+  0x75, 0x08,       /*   Report Size (8) */ \
+  0x09, 0x51,       /*   Usage (Contact Identifier) */ \
+  0x95, 0x01,       /*   Report Count (1) */ \
+  0x81, 0x02,       /*   Input (Data, Var, Abs) */ \
+  0x05, 0x01,       /*   Usage Page (Generic Desktop) */ \
+  0x26, 0x37, 0x04, /*   Logical Maximum (1079) */ \
+  0x75, 0x10,       /*   Report Size (16) */ \
+  0x55, 0x00,       /*   Unit Exponent (0) */ \
+  0x65, 0x00,       /*   Unit (None) */ \
+  0x09, 0x30,       /*   Usage (X) */ \
+  0x95, 0x01,       /*   Report Count (1) */ \
+  0x81, 0x02,       /*   Input (Data, Var, Abs) */ \
+  0x26, 0x5F, 0x09, /*   Logical Maximum (2399) */ \
+  0x09, 0x31,       /*   Usage (Y) */ \
+  0x81, 0x02,       /*   Input (Data, Var, Abs) */ \
+  0xC0              /* End Collection */
+
+static UCHAR g_HidReportDescriptor[] = {
+  0x05, 0x0D,       /* Usage Page (Digitizers) */
+  0x09, 0x04,       /* Usage (Touch Screen) */
+  0xA1, 0x01,       /* Collection (Application) */
+  0x85, REPORT_ID_TOUCH,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  TOUCH_CONTACT_DESC,
+  0x05, 0x0D,       /* Usage Page (Digitizers) */
+  0x09, 0x54,       /* Usage (Contact Count) */
+  0x95, 0x01,
+  0x75, 0x08,
+  0x15, 0x00,
+  0x25, 0x0A,       /* Logical Maximum (10) */
+  0x81, 0x02,       /* Input (Data, Var, Abs) */
+  0x09, 0x56,       /* Usage (Scan Time) */
+  0x75, 0x10,
+  0x27, 0xFF, 0xFF, 0x00, 0x00,
+  0x81, 0x02,       /* Input (Data, Var, Abs) */
+  0x85, REPORT_ID_MAX_COUNT,
+  0x09, 0x55,       /* Usage (Contact Count Maximum) */
+  0x95, 0x01,
+  0x75, 0x08,
+  0x25, 0x0A,
+  0xB1, 0x02,       /* Feature (Data, Var, Abs) */
+  0xC0              /* End Collection */
+};
+
+#pragma pack(push, 1)
+typedef struct _HID_CONTACT {
+  UCHAR  TipSwitch;
+  UCHAR  ContactId;
+  USHORT X;
+  USHORT Y;
+} HID_CONTACT;
+
+typedef struct _HID_TOUCH_REPORT {
+  UCHAR       ReportId;
+  HID_CONTACT Contacts[GOODIX_MAX_TOUCH];
+  UCHAR       ContactCount;
+  USHORT      ScanTime;
+} HID_TOUCH_REPORT;
+#pragma pack(pop)
+
+typedef struct _ZUMA_TOUCH_EXT {
+  PDEVICE_OBJECT     Self;
+  PDEVICE_OBJECT     Lower;
+  UNICODE_STRING     SymLink;
+  BOOLEAN            SymLinkCreated;
+
+  PUCHAR             SpiBase;
+  PUCHAR             UsiBase;
+  PUCHAR             PinNBase;
+  PUCHAR             PinPBase;
+
+  VHFHANDLE          VhfHandle;
+  BOOLEAN            VhfStarted;
+  PKTHREAD           PollThread;
+  KEVENT             StopEvent;
+  BOOLEAN            Stopping;
+
+  ZUMA_TOUCH_STATUS  Status;
+} ZUMA_TOUCH_EXT;
+
+static __forceinline ULONG Rd32(PUCHAR Base, ULONG Off) {
+  return READ_REGISTER_ULONG((PULONG)(Base + Off));
+}
+static __forceinline VOID Wr32(PUCHAR Base, ULONG Off, ULONG Val) {
+  WRITE_REGISTER_ULONG((PULONG)(Base + Off), Val);
+}
+
+static USHORT Le16(const UCHAR *p) {
+  return (USHORT)(p[0] | ((USHORT)p[1] << 8));
+}
+static ULONG Le32(const UCHAR *p) {
+  return (ULONG)p[0] | ((ULONG)p[1] << 8) | ((ULONG)p[2] << 16) | ((ULONG)p[3] << 24);
+}
+
+static BOOLEAN IsDummyData(const UCHAR *Buf, ULONG Len) {
+  ULONG i;
+  BOOLEAN All00 = TRUE, AllFF = TRUE;
+  for (i = 0; i < Len; i++) {
+    if (Buf[i] != 0x00) All00 = FALSE;
+    if (Buf[i] != 0xFF) AllFF = FALSE;
+    if (!All00 && !AllFF) return FALSE;
+  }
+  return TRUE;
+}
+
+static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
+  ULONG Ch;
+  if (!Ext->SpiBase) return FALSE;
+
+  Ext->Status.spi_ch_cfg   = Rd32(Ext->SpiBase, S3C_CH_CFG);
+  Ext->Status.spi_mode_cfg = Rd32(Ext->SpiBase, S3C_MODE_CFG);
+  Ext->Status.spi_status   = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+  Ext->Status.spi_cs_reg   = Rd32(Ext->SpiBase, S3C_CS_REG);
+
+  if (Ext->Status.spi_ch_cfg == 0xFFFFFFFFu) {
+    return FALSE;
+  }
+
+  /* Software reset SPI channel */
+  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
+  KeStallExecutionProcessor(10);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
+  Wr32(Ext->SpiBase, S3C_SPI_INT_EN, 0);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Fu);
+  Wr32(Ext->SpiBase, S3C_SWAP_CFG, 0);
+
+  /* Master mode, 8-bit bus/ch width, leave CS inactive high */
+  Ch = Rd32(Ext->SpiBase, S3C_CH_CFG);
+  Ch &= ~(S3C_CH_SLAVE | 0xCu); /* Mode 0: CPOL=0, CPHA=0 */
+  Wr32(Ext->SpiBase, S3C_CH_CFG, Ch);
+  Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+
+  Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_SPI_OK;
+  return TRUE;
+}
+
+static BOOLEAN SpiTransfer(ZUMA_TOUCH_EXT *Ext, const UCHAR *Tx, UCHAR *Rx, ULONG Len) {
+  ULONG Done = 0;
+  ULONG i;
+
+  if (!Ext->SpiBase || Len == 0) return FALSE;
+
+  /* Reset FIFOs cleanly before transaction */
+  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
+  KeStallExecutionProcessor(2);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Fu);
+
+  /* Assert CS low */
+  Wr32(Ext->SpiBase, S3C_CS_REG, 0);
+  KeStallExecutionProcessor(2);
+
+  while (Done < Len) {
+    ULONG Chunk = Len - Done;
+    ULONG Spin;
+    if (Chunk > 32) Chunk = 32;
+
+    for (i = 0; i < Chunk; i++) {
+      Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, Tx ? Tx[Done + i] : 0xFFu);
+    }
+
+    for (i = 0; i < Chunk; i++) {
+      ULONG St = 0;
+      for (Spin = 0; Spin < 5000; Spin++) {
+        St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+        if (S3C_RX_FIFO_LVL(St) > 0) break;
+        KeStallExecutionProcessor(1);
+      }
+      if (S3C_RX_FIFO_LVL(St) == 0) {
+        Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+        Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
+        Ext->Status.spi_errors++;
+        return FALSE;
+      }
+      {
+        UCHAR b = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
+        if (Rx) Rx[Done + i] = b;
+      }
+    }
+    Done += Chunk;
+  }
+
+  KeStallExecutionProcessor(2);
+  Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
+  return TRUE;
+}
+
+static BOOLEAN GoodixRead(ZUMA_TOUCH_EXT *Ext, ULONG Addr, UCHAR *Out, ULONG Len) {
+  UCHAR Tx[GOODIX_SPI_READ_PREFIX_D + 128];
+  UCHAR Rx[GOODIX_SPI_READ_PREFIX_D + 128];
+  ULONG Total;
+
+  if (Len > 128) return FALSE;
+  Total = GOODIX_SPI_READ_PREFIX_D + Len;
+  RtlZeroMemory(Tx, Total);
+  Tx[0] = GOODIX_SPI_READ_FLAG;
+  Tx[1] = (UCHAR)((Addr >> 24) & 0xFFu);
+  Tx[2] = (UCHAR)((Addr >> 16) & 0xFFu);
+  Tx[3] = (UCHAR)((Addr >> 8) & 0xFFu);
+  Tx[4] = (UCHAR)(Addr & 0xFFu);
+  Tx[5] = 0xFFu;
+  Tx[6] = 0xFFu;
+  Tx[7] = 0xFFu;
+
+  if (!SpiTransfer(Ext, Tx, Rx, Total)) return FALSE;
+  RtlCopyMemory(Out, Rx + GOODIX_SPI_READ_PREFIX_D, Len);
+  return TRUE;
+}
+
+static BOOLEAN GoodixReadLarge(ZUMA_TOUCH_EXT *Ext, ULONG Addr, UCHAR *Out, ULONG Len) {
+  ULONG Off = 0;
+  while (Off < Len) {
+    ULONG Chunk = Len - Off;
+    if (Chunk > 128) Chunk = 128;
+    if (!GoodixRead(Ext, Addr + Off, Out + Off, Chunk)) return FALSE;
+    Off += Chunk;
+  }
+  return TRUE;
+}
+
+static BOOLEAN GoodixWriteByte(ZUMA_TOUCH_EXT *Ext, ULONG Addr, UCHAR Val) {
+  UCHAR Tx[6];
+  Tx[0] = GOODIX_SPI_WRITE_FLAG;
+  Tx[1] = (UCHAR)((Addr >> 24) & 0xFFu);
+  Tx[2] = (UCHAR)((Addr >> 16) & 0xFFu);
+  Tx[3] = (UCHAR)((Addr >> 8) & 0xFFu);
+  Tx[4] = (UCHAR)(Addr & 0xFFu);
+  Tx[5] = Val;
+  return SpiTransfer(Ext, Tx, NULL, sizeof(Tx));
+}
+
+static ULONG ParseTouchDataAddr(const UCHAR *Data, USHORT Length) {
+  /*
+   * Matches Linux drivers/input/touchscreen/goodix_berlin_core.c:
+   *   le16 length (2) + ic_info_version (16) + ic_info_feature (10)
+   *   + drv_num/sen_num/button_num/force_num (4)
+   *   + 5 variable LE16 param arrays (active_scan_rate, mutual_freq,
+   *     self_tx_freq, self_rx_freq, stylus_freq)
+   *   + ic_info_misc (touch_data_addr at offset 42 within misc)
+   */
+  ULONG Off = 2 + 16 + 10 + 4;
+  int i;
+  if (Off >= Length) return 0;
+  for (i = 0; i < 5; i++) {
+    UCHAR Num = Data[Off++];
+    Off += (ULONG)Num * 2u;
+    if (Off >= Length) return 0;
+  }
+  if (Off + 42 + 4 > Length) return 0;
+  return Le32(Data + Off + 42);
+}
+
+static VOID GoodixProbe(ZUMA_TOUCH_EXT *Ext) {
+  UCHAR LenBuf[2] = { 0, 0 };
+  USHORT IcLen;
+  PUCHAR IcBuf;
+
+  if (!GoodixRead(Ext, GOODIX_FW_VER_ADDR_D, Ext->Status.fw_raw, sizeof(Ext->Status.fw_raw))) {
+    return;
+  }
+  if (IsDummyData(Ext->Status.fw_raw, sizeof(Ext->Status.fw_raw))) {
+    return;
+  }
+  Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_FW_OK;
+
+  if (!GoodixRead(Ext, GOODIX_IC_INFO_ADDR_D, LenBuf, 2)) {
+    return;
+  }
+  IcLen = Le16(LenBuf);
+  Ext->Status.ic_info_len = IcLen;
+  if (IcLen == 0 || IcLen >= GOODIX_IC_INFO_MAX_LEN) {
+    return;
+  }
+
+  IcBuf = (PUCHAR)ExAllocatePoolWithTag(NonPagedPoolNx, IcLen, ZUMA_TOUCH_POOL_TAG);
+  if (!IcBuf) return;
+
+  if (GoodixReadLarge(Ext, GOODIX_IC_INFO_ADDR_D, IcBuf, IcLen) &&
+      !IsDummyData(IcBuf, IcLen)) {
+    ULONG Addr = ParseTouchDataAddr(IcBuf, IcLen);
+    if (Addr != 0) {
+      Ext->Status.touch_data_addr = Addr;
+      Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_IC_INFO_OK;
+    }
+  }
+  ExFreePoolWithTag(IcBuf, ZUMA_TOUCH_POOL_TAG);
+}
+
+static VOID TouchEvtGetFeature(
+  PVOID VhfClientContext,
+  VHFOPERATIONHANDLE VhfOperationHandle,
+  PVOID VhfOperationContext,
+  PHID_XFER_PACKET HidTransferPacket
+) {
+  UNREFERENCED_PARAMETER(VhfClientContext);
+  UNREFERENCED_PARAMETER(VhfOperationContext);
+  NTSTATUS St = STATUS_NOT_SUPPORTED;
+  if (HidTransferPacket->reportId == REPORT_ID_MAX_COUNT &&
+      HidTransferPacket->reportBufferLen >= 2) {
+    HidTransferPacket->reportBuffer[0] = REPORT_ID_MAX_COUNT;
+    HidTransferPacket->reportBuffer[1] = GOODIX_MAX_TOUCH;
+    St = STATUS_SUCCESS;
+  }
+  VhfAsyncOperationComplete(VhfOperationHandle, St);
+}
+
+static VOID TouchPollThread(PVOID Context) {
+  ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Context;
+  LARGE_INTEGER Delay;
+  UCHAR Buf[8 + GOODIX_MAX_TOUCH * 8 + 2];
+  HID_TOUCH_REPORT Report;
+  USHORT ScanTime = 0;
+
+  Delay.QuadPart = -80000LL; /* 8 ms (~125 Hz) */
+
+  while (!Ext->Stopping) {
+    KeWaitForSingleObject(&Ext->StopEvent, Executive, KernelMode, FALSE, &Delay);
+    if (Ext->Stopping) break;
+
+    Ext->Status.poll_count++;
+    if (!GoodixRead(Ext, Ext->Status.touch_data_addr, Buf, 8 + 2 * 8 + 2)) {
+      continue;
+    }
+
+    Ext->Status.last_status = Buf[0];
+    if ((Buf[0] & GOODIX_TOUCH_EVENT_BIT) == 0) {
+      continue;
+    }
+
+    UCHAR Count = Buf[2] & 0x0Fu;
+    if (Count > GOODIX_MAX_TOUCH) Count = GOODIX_MAX_TOUCH;
+
+    if (Count > 2) {
+      GoodixRead(Ext, Ext->Status.touch_data_addr + 8 + 2 * 8 + 2,
+                 Buf + 8 + 2 * 8 + 2, (Count - 2) * 8);
+    }
+
+    /* Acknowledge event */
+    GoodixWriteByte(Ext, Ext->Status.touch_data_addr, 0x00);
+
+    RtlZeroMemory(&Report, sizeof(Report));
+    Report.ReportId = REPORT_ID_TOUCH;
+    Report.ContactCount = Count;
+    Report.ScanTime = ScanTime++;
+
+    for (UCHAR i = 0; i < Count; i++) {
+      const UCHAR *Pt = Buf + 8 + i * 8;
+      UCHAR Id = (Pt[0] >> 4) & 0x0Fu;
+      USHORT X = Le16(Pt + 2);
+      USHORT Y = Le16(Pt + 4);
+      if (X > PANEL_MAX_X) X = PANEL_MAX_X;
+      if (Y > PANEL_MAX_Y) Y = PANEL_MAX_Y;
+      Report.Contacts[i].TipSwitch = 1;
+      Report.Contacts[i].ContactId = Id;
+      Report.Contacts[i].X = X;
+      Report.Contacts[i].Y = Y;
+      if (i == 0) {
+        Ext->Status.last_x = X;
+        Ext->Status.last_y = Y;
+      }
+    }
+    Ext->Status.last_count = Count;
+    Ext->Status.touch_events++;
+
+    if (Ext->VhfHandle) {
+      HID_XFER_PACKET Pkt;
+      Pkt.reportId = REPORT_ID_TOUCH;
+      Pkt.reportBuffer = (PUCHAR)&Report;
+      Pkt.reportBufferLen = sizeof(Report);
+      VhfReadReportSubmit(Ext->VhfHandle, &Pkt);
+    }
+  }
+
+  PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static VOID StartHardware(ZUMA_TOUCH_EXT *Ext) {
+  PHYSICAL_ADDRESS Pa;
+
+  Ext->Status.magic = ZUMA_TOUCH_MAGIC;
+  Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_INIT;
+
+  Pa.QuadPart = ZUMA_SPI20_PA;
+  Ext->SpiBase = (PUCHAR)MmMapIoSpace(Pa, 0x1000, MmNonCached);
+  Pa.QuadPart = ZUMA_USI_PAGE_PA;
+  Ext->UsiBase = (PUCHAR)MmMapIoSpace(Pa, 0x1000, MmNonCached);
+  Pa.QuadPart = ZUMA_PINCTRL_N_PA;
+  Ext->PinNBase = (PUCHAR)MmMapIoSpace(Pa, 0x1000, MmNonCached);
+  Pa.QuadPart = ZUMA_PINCTRL_P_PA;
+  Ext->PinPBase = (PUCHAR)MmMapIoSpace(Pa, 0x1000, MmNonCached);
+
+  if (!Ext->SpiBase) return;
+  Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_MAPPED;
+
+  if (Ext->UsiBase) {
+    Ext->Status.usi_con = Rd32(Ext->UsiBase, ZUMA_USI_OFF);
+  }
+  if (Ext->PinNBase) {
+    Ext->Status.gpn0_con = Rd32(Ext->PinNBase, 0x00);
+    Ext->Status.gpn0_dat = Rd32(Ext->PinNBase, 0x04);
+  }
+  if (Ext->PinPBase) {
+    Ext->Status.gpp21_con = Rd32(Ext->PinPBase, 0x20);
+    Ext->Status.gpp21_dat = Rd32(Ext->PinPBase, 0x24);
+  }
+
+  if (!SpiInit(Ext)) return;
+  GoodixProbe(Ext);
+
+  if (Ext->Status.touch_data_addr != 0 && Ext->VhfHandle) {
+    NTSTATUS St = VhfStart(Ext->VhfHandle);
+    Ext->Status.vhf_status = (uint32_t)St;
+    if (NT_SUCCESS(St)) {
+      HANDLE Th = NULL;
+      Ext->VhfStarted = TRUE;
+      Ext->Stopping = FALSE;
+      KeInitializeEvent(&Ext->StopEvent, NotificationEvent, FALSE);
+      St = PsCreateSystemThread(&Th, THREAD_ALL_ACCESS, NULL, NULL, NULL, TouchPollThread, Ext);
+      if (NT_SUCCESS(St)) {
+        ObReferenceObjectByHandle(Th, THREAD_ALL_ACCESS, *PsThreadType, KernelMode,
+                                  (PVOID *)&Ext->PollThread, NULL);
+        ZwClose(Th);
+        Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_VHF_RUN;
+      }
+    }
+  }
+}
+
+static VOID StopHardware(ZUMA_TOUCH_EXT *Ext) {
+  if (Ext->PollThread) {
+    Ext->Stopping = TRUE;
+    KeSetEvent(&Ext->StopEvent, IO_NO_INCREMENT, FALSE);
+    KeWaitForSingleObject(Ext->PollThread, Executive, KernelMode, FALSE, NULL);
+    ObDereferenceObject(Ext->PollThread);
+    Ext->PollThread = NULL;
+  }
+  if (Ext->VhfHandle) {
+    VhfDelete(Ext->VhfHandle, TRUE);
+    Ext->VhfHandle = NULL;
+    Ext->VhfStarted = FALSE;
+  }
+  if (Ext->SpiBase)  { MmUnmapIoSpace(Ext->SpiBase, 0x1000);  Ext->SpiBase = NULL; }
+  if (Ext->UsiBase)  { MmUnmapIoSpace(Ext->UsiBase, 0x1000);  Ext->UsiBase = NULL; }
+  if (Ext->PinNBase) { MmUnmapIoSpace(Ext->PinNBase, 0x1000); Ext->PinNBase = NULL; }
+  if (Ext->PinPBase) { MmUnmapIoSpace(Ext->PinPBase, 0x1000); Ext->PinPBase = NULL; }
+}
+
+static NTSTATUS SyncCompletion(PDEVICE_OBJECT Dev, PIRP Irp, PVOID Ctx) {
+  UNREFERENCED_PARAMETER(Dev);
+  UNREFERENCED_PARAMETER(Irp);
+  KeSetEvent((PKEVENT)Ctx, IO_NO_INCREMENT, FALSE);
+  return STATUS_MORE_PROCESSING_REQUIRED;
+}
+
+static NTSTATUS SendIrpSync(PDEVICE_OBJECT Lower, PIRP Irp) {
+  KEVENT Evt;
+  NTSTATUS St;
+  KeInitializeEvent(&Evt, NotificationEvent, FALSE);
+  IoCopyCurrentIrpStackLocationToNext(Irp);
+  IoSetCompletionRoutine(Irp, SyncCompletion, &Evt, TRUE, TRUE, TRUE);
+  St = IoCallDriver(Lower, Irp);
+  if (St == STATUS_PENDING) {
+    KeWaitForSingleObject(&Evt, Executive, KernelMode, FALSE, NULL);
+    St = Irp->IoStatus.Status;
+  }
+  return St;
+}
+
+static NTSTATUS DispatchPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
+  ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Dev->DeviceExtension;
+  PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+  NTSTATUS St;
+
+  switch (Sp->MinorFunction) {
+  case IRP_MN_START_DEVICE:
+    St = SendIrpSync(Ext->Lower, Irp);
+    if (NT_SUCCESS(St)) {
+      StartHardware(Ext);
+    }
+    Irp->IoStatus.Status = St;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return St;
+
+  case IRP_MN_QUERY_REMOVE_DEVICE:
+  case IRP_MN_CANCEL_REMOVE_DEVICE:
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(Ext->Lower, Irp);
+
+  case IRP_MN_SURPRISE_REMOVAL:
+    StopHardware(Ext);
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(Ext->Lower, Irp);
+
+  case IRP_MN_REMOVE_DEVICE:
+    StopHardware(Ext);
+    if (Ext->SymLinkCreated) {
+      IoDeleteSymbolicLink(&Ext->SymLink);
+      Ext->SymLinkCreated = FALSE;
+    }
+    IoSkipCurrentIrpStackLocation(Irp);
+    St = IoCallDriver(Ext->Lower, Irp);
+    IoDetachDevice(Ext->Lower);
+    IoDeleteDevice(Dev);
+    return St;
+
+  default:
+    IoSkipCurrentIrpStackLocation(Irp);
+    return IoCallDriver(Ext->Lower, Irp);
+  }
+}
+
+static NTSTATUS DispatchPower(PDEVICE_OBJECT Dev, PIRP Irp) {
+  ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Dev->DeviceExtension;
+  PoStartNextPowerIrp(Irp);
+  IoSkipCurrentIrpStackLocation(Irp);
+  return PoCallDriver(Ext->Lower, Irp);
+}
+
+static NTSTATUS DispatchCreateClose(PDEVICE_OBJECT Dev, PIRP Irp) {
+  UNREFERENCED_PARAMETER(Dev);
+  Irp->IoStatus.Status = STATUS_SUCCESS;
+  Irp->IoStatus.Information = 0;
+  IoCompleteRequest(Irp, IO_NO_INCREMENT);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
+  ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Dev->DeviceExtension;
+  PIO_STACK_LOCATION Sp = IoGetCurrentIrpStackLocation(Irp);
+  NTSTATUS St = STATUS_INVALID_DEVICE_REQUEST;
+  ULONG_PTR Info = 0;
+
+  if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_GET_STATUS) {
+    if (Sp->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ZUMA_TOUCH_STATUS) &&
+        Irp->AssociatedIrp.SystemBuffer != NULL) {
+      RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &Ext->Status, sizeof(ZUMA_TOUCH_STATUS));
+      St = STATUS_SUCCESS;
+      Info = sizeof(ZUMA_TOUCH_STATUS);
+    } else {
+      St = STATUS_BUFFER_TOO_SMALL;
+    }
+  }
+
+  Irp->IoStatus.Status = St;
+  Irp->IoStatus.Information = Info;
+  IoCompleteRequest(Irp, IO_NO_INCREMENT);
+  return St;
+}
+
+static NTSTATUS AddDevice(PDRIVER_OBJECT Driver, PDEVICE_OBJECT Pdo) {
+  UNICODE_STRING DevName, SymName;
+  PDEVICE_OBJECT Fdo = NULL;
+  ZUMA_TOUCH_EXT *Ext;
+  VHF_CONFIG VhfCfg;
+  NTSTATUS St;
+
+  RtlInitUnicodeString(&DevName, L"\\Device\\ZumaTouch");
+  St = IoCreateDevice(Driver, sizeof(ZUMA_TOUCH_EXT), &DevName,
+                      FILE_DEVICE_UNKNOWN, FILE_DEVICE_SECURE_OPEN, FALSE, &Fdo);
+  if (!NT_SUCCESS(St)) return St;
+
+  Ext = (ZUMA_TOUCH_EXT *)Fdo->DeviceExtension;
+  RtlZeroMemory(Ext, sizeof(*Ext));
+  Ext->Self = Fdo;
+  Ext->Status.magic = ZUMA_TOUCH_MAGIC;
+
+  Ext->Lower = IoAttachDeviceToDeviceStack(Fdo, Pdo);
+  if (!Ext->Lower) {
+    IoDeleteDevice(Fdo);
+    return STATUS_NO_SUCH_DEVICE;
+  }
+
+  RtlInitUnicodeString(&SymName, L"\\DosDevices\\ZumaTouch");
+  Ext->SymLink = SymName;
+  if (NT_SUCCESS(IoCreateSymbolicLink(&SymName, &DevName))) {
+    Ext->SymLinkCreated = TRUE;
+  }
+
+  VHF_CONFIG_INIT(&VhfCfg, Fdo, sizeof(g_HidReportDescriptor), g_HidReportDescriptor);
+  VhfCfg.VhfClientContext = Ext;
+  VhfCfg.VendorID = 0x27C6;  /* Goodix */
+  VhfCfg.ProductID = 0x7901; /* Berlin-D */
+  VhfCfg.VersionNumber = 0x0100;
+  VhfCfg.EvtVhfAsyncOperationGetFeature = TouchEvtGetFeature;
+
+  St = VhfCreate(&VhfCfg, &Ext->VhfHandle);
+  Ext->Status.vhf_status = (uint32_t)St;
+  if (!NT_SUCCESS(St)) {
+    /* Non-fatal in Stage T1 so probe IOCTL still works */
+    Ext->VhfHandle = NULL;
+  }
+
+  Fdo->Flags |= DO_BUFFERED_IO | DO_POWER_PAGABLE;
+  Fdo->Flags &= ~DO_DEVICE_INITIALIZING;
+  return STATUS_SUCCESS;
+}
+
+static VOID DriverUnload(PDRIVER_OBJECT Driver) {
+  UNREFERENCED_PARAMETER(Driver);
+}
+
+NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegPath) {
+  UNREFERENCED_PARAMETER(RegPath);
+  Driver->DriverExtension->AddDevice = AddDevice;
+  Driver->DriverUnload = DriverUnload;
+  Driver->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
+  Driver->MajorFunction[IRP_MJ_POWER] = DispatchPower;
+  Driver->MajorFunction[IRP_MJ_CREATE] = DispatchCreateClose;
+  Driver->MajorFunction[IRP_MJ_CLOSE] = DispatchCreateClose;
+  Driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DispatchDeviceControl;
+  return STATUS_SUCCESS;
+}
