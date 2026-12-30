@@ -33,8 +33,11 @@ jobs:
           $url = "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip"
           Invoke-WebRequest -Uri $url -OutFile glslang.zip
           Expand-Archive -Path glslang.zip -DestinationPath glslang -Force
-          $bin = (Get-ChildItem -Path glslang -Filter "glslangValidator.exe" -Recurse | Select-Object -First 1).DirectoryName
-          if (-not $bin) { throw "glslangValidator.exe not found in archive!" }
+          $exe = Get-ChildItem -Path glslang -Filter "glslang*.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "glslang exe not found in archive!" }
+          $bin = $exe.DirectoryName
+          $val = Join-Path $bin "glslangValidator.exe"
+          if (-not (Test-Path $val)) { Copy-Item $exe.FullName $val }
           echo "GLSLANG_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append
           echo "$bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
