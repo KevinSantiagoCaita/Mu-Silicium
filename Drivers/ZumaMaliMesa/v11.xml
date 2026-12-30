@@ -460,6 +460,12 @@
     <value name="SYNC_ADD64" value="51" />
     <value name="SYNC_SET64" value="52" />
     <value name="SYNC_WAIT64" value="53" />
+    <value name="LOGIC_OP32" value="19" />
+    <value name="NEXT_SB_ENTRY" value="26" />
+    <value name="SET_STATE" value="27" />
+    <value name="SET_STATE_IMM32" value="28" />
+    <value name="SHARED_SB_INC" value="30" />
+    <value name="SHARED_SB_DEC" value="31" />
   </enum>
   <struct name="CS Base" size="2">
     <field name="Data" size="56" start="0" type="hex" />
@@ -483,6 +489,7 @@
     <field name="Wait mask" size="8" start="16" type="hex" />
     <field name="Progress increment" size="1" start="32" type="bool" default="false" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="WAIT" />
+    <field name="Wait Mode" size="1" start="33" type="CS Wait Mode" default="Immediate" />
   </struct>
   <struct name="CS RUN_COMPUTE" size="2">
     <field name="Task increment" size="14" start="0" type="uint" />
@@ -539,6 +546,7 @@
     <field name="First Heap Chunk" size="8" start="40" type="hex" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="FINISH_FRAGMENT" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS ADD_IMM32" size="2">
     <field name="Immediate" size="32" start="0" type="int" />
@@ -619,6 +627,7 @@
     <field name="Latest Flush ID" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="uint" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="FLUSH_CACHE2" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS SYNC_ADD32" size="2">
     <field name="Error propagate" size="1" start="0" type="bool" />
@@ -628,6 +637,7 @@
     <field name="Address" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="SYNC_ADD32" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS SYNC_SET32" size="2">
     <field name="Error propagate" size="1" start="0" type="bool" />
@@ -637,6 +647,7 @@
     <field name="Address" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="SYNC_SET32" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS SYNC_WAIT32" size="2">
     <field name="Error reject" size="1" start="0" type="bool" />
@@ -652,6 +663,7 @@
     <field name="Address" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="STORE_STATE" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS PROT_REGION" size="2">
     <field name="Size" size="16" start="0" type="uint" modifier="shr(3)" />
@@ -686,6 +698,7 @@
     <field name="Operation" size="2" start="32" type="CS Heap Operation" />
     <field name="Signal slot" size="4" start="48" type="uint" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="HEAP_OPERATION" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS TRACE_POINT" size="2">
     <field name="Wait mask" size="16" start="16" type="hex" />
@@ -693,6 +706,7 @@
     <field name="Register Count" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="TRACE_POINT" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS SYNC_ADD64" size="2">
     <field name="Error propagate" size="1" start="0" type="bool" />
@@ -702,6 +716,7 @@
     <field name="Address" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="SYNC_ADD64" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS SYNC_SET64" size="2">
     <field name="Error propagate" size="1" start="0" type="bool" />
@@ -711,6 +726,7 @@
     <field name="Address" size="8" start="40" type="uint" />
     <field name="Signal slot" size="4" start="48" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" default="SYNC_SET64" />
+    <field name="Defer Mode" size="1" start="52" type="CS Defer Mode" default="Defer Immediate" />
   </struct>
   <struct name="CS SYNC_WAIT64" size="2">
     <field name="Error reject" size="1" start="0" type="bool" />
@@ -1885,5 +1901,125 @@
   <struct name="Primitive Size" size="2">
     <field name="Fixed Sized" size="32" start="0:0" type="float" />
     <field name="Size Array" size="64" start="0:0" type="uint" />
+  </struct>
+  <enum name="CS Wait Mode">
+    <value name="Immediate" value="0" />
+    <value name="Indirect" value="1" />
+  </enum>
+  <enum name="CS Logic Op Index">
+    <value name="Direct" value="0" />
+    <value name="Index" value="1" />
+  </enum>
+  <enum name="CS Defer Mode">
+    <value name="Defer Immediate" value="0" />
+    <value name="Defer Indirect" value="1" />
+  </enum>
+  <enum name="CS Logic Op">
+    <value name="CLEAR" value="0" />
+    <value name="AND" value="1" />
+    <value name="AND_A_NB" value="2" />
+    <value name="MOV_A" value="3" />
+    <value name="AND_NA_B" value="4" />
+    <value name="MOV_B" value="5" />
+    <value name="XOR" value="6" />
+    <value name="OR" value="7" />
+    <value name="NOR" value="8" />
+    <value name="XNOR" value="9" />
+    <value name="NOT_B" value="10" />
+    <value name="OR_A_NB" value="11" />
+    <value name="NOT_A" value="12" />
+    <value name="OR_NA_B" value="13" />
+    <value name="NAND" value="14" />
+    <value name="SET" value="15" />
+  </enum>
+  <struct name="CS AND32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="AND" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="DIRECT" />
+    <field name="Source 1" size="8" start="32" type="uint" />
+    <field name="Source 0" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS BIT_CLEAR32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="AND_A_NB" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="INDEX" />
+    <field name="Source 1" size="8" start="32" type="uint" />
+    <field name="Source 0" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS BIT_SET32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="OR" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="INDEX" />
+    <field name="Source 1" size="8" start="32" type="uint" />
+    <field name="Source 0" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS LOGIC_OP32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="DIRECT" />
+    <field name="Source 1" size="8" start="32" type="uint" />
+    <field name="Source 0" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS MOVE_REG32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="MOV_A" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="DIRECT" />
+    <field name="Source" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS NEXT_SB_ENTRY" size="2">
+    <field name="SB Type" size="4" start="32" type="CS Scoreboard Type" default="No Change" />
+    <field name="Format" size="1" start="36" type="CS Next SB Entry Format" default="Index" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="NEXT_SB_ENTRY" />
+  </struct>
+  <struct name="CS NOT32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="NOT_A" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="DIRECT" />
+    <field name="Source" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS OR32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="OR" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="DIRECT" />
+    <field name="Source 1" size="8" start="32" type="uint" />
+    <field name="Source 0" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
+  </struct>
+  <struct name="CS SET_STATE" size="2">
+    <field name="State" size="8" start="32" type="CS Set State Type" />
+    <field name="Source" size="8" start="40" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="SET_STATE" />
+  </struct>
+  <struct name="CS SET_STATE_IMM32" size="2">
+    <field name="Value" size="32" start="0" type="uint" />
+    <field name="State" size="8" start="32" type="CS Set State Type" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="SET_STATE_IMM32" />
+  </struct>
+  <struct name="CS SHARED_SB_DEC" size="2">
+    <field name="Progress Increment" size="1" start="32" type="CS Progress Increment" default="No Increment" />
+    <field name="Shared Entry" size="4" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="SHARED_SB_DEC" />
+  </struct>
+  <struct name="CS SHARED_SB_INC" size="2">
+    <field name="SB Mask" size="16" start="16" type="hex" />
+    <field name="Progress Increment" size="1" start="32" type="CS Progress Increment" default="No Increment" />
+    <field name="Shared Entry" size="4" start="48" type="uint" />
+    <field name="Defer Mode" size="1" start="52" type="CS Shared SB Increment Defer Mode" default="Defer Immediate" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="SHARED_SB_INC" />
+  </struct>
+  <struct name="CS XOR32" size="2">
+    <field name="Mode" size="4" start="0" type="CS Logic Op" default="XOR" />
+    <field name="Index" size="1" start="4" type="CS Logic Op Index" default="DIRECT" />
+    <field name="Source 1" size="8" start="32" type="uint" />
+    <field name="Source 0" size="8" start="40" type="uint" />
+    <field name="Destination" size="8" start="48" type="uint" />
+    <field name="Opcode" size="8" start="56" type="CS Opcode" default="LOGIC_OP32" />
   </struct>
 </panxml>
