@@ -15,7 +15,10 @@
   SamsungPkg/SamsungPkg.dec
 
 [LibraryClasses]
+  BaseLib
   DebugLib
+  IoLib
+  TimerLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
 

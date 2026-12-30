@@ -23,8 +23,16 @@ gMemoryDescriptor[] = {
   // ramoops / pstore persistent log window (4 MiB, uncached so marks survive warm reset)
   {"Ramoops Log",        0xFD3FF000, 0x00400000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED},
 
-  // High RAM window (inside 0x881000000..0x9B2600000, clear of reserved regions)
-  {"High RAM",           0x884000000, 0x0FC000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK},
+  // Low-bank clean System RAM slices (verified against shiba_dump/iomem.txt)
+  {"Low RAM 0",          0x82000000,  0x0E000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 1",          0x97400000,  0x18C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 2",          0xC0000000,  0x03000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 3",          0xC3100000,  0x14F00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 4",          0xE3800000,  0x04800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 5",          0xEB000000,  0x0B000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+
+  // High RAM window (0x881000000..0xA00000000 = 6,128 MiB, clear of 0x880000000..0x880FFFFFF)
+  {"High RAM",           0x881000000, 0x17F000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK},
 
   // Register Regions (live DTB / iomem)
   {"GICD",               0x10400000, 0x00010000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
@@ -38,6 +46,8 @@ gMemoryDescriptor[] = {
   {"DWC3 USB",           0x11210000, 0x00010000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
   {"SYSREG UFS",         0x13020000, 0x00001000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
   {"UFS",                0x13200000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+  {"ACPM Mailbox",       0x15110000, 0x00001000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
+  {"ACPM SRAM",          0x15700000, 0x00058000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
   {"DRM Decon",          0x19470000, 0x00006000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},
   {"DRM Decon1",         0x19471000, 0x00006000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE}
 };
