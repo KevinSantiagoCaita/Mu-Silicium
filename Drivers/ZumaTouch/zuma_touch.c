@@ -37,6 +37,13 @@
 #define S3C_SWAP_CFG        0x28u
 #define S3C_FB_CLK_SEL      0x2Cu
 
+/* USI v2 wrapper registers */
+#define USI_CON             0xC0u
+#define USI_RESET           (1u << 0)
+#define USI_OPTION          0xC8u
+#define USI_HWACG_CLKREQ_ON (1u << 1)
+#define USI_SW_CONF_SPI     0x2u
+
 #define S3C_CH_TX_ON        (1u << 0)
 #define S3C_CH_RX_ON        (1u << 1)
 #define S3C_CH_SW_RST       (1u << 5)
@@ -201,6 +208,13 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
     return FALSE;
   }
 
+  /* Release USI v2 IP reset and keep clock active (disable auto clock-stop) */
+  Wr32(Ext->SpiBase, USI_CON, 0u);
+  Wr32(Ext->SpiBase, USI_OPTION, USI_HWACG_CLKREQ_ON);
+  KeStallExecutionProcessor(10);
+  Ext->Status.usi_ip_con = Rd32(Ext->SpiBase, USI_CON);
+  Ext->Status.usi_ip_opt = Rd32(Ext->SpiBase, USI_OPTION);
+
   /* Software reset SPI channel */
   Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
   KeStallExecutionProcessor(10);
@@ -214,6 +228,7 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
   Ch &= ~(S3C_CH_SLAVE | 0xCu); /* Mode 0: CPOL=0, CPHA=0 */
   Wr32(Ext->SpiBase, S3C_CH_CFG, Ch);
   Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+  Ext->Status.spi_ch_cfg_after = Rd32(Ext->SpiBase, S3C_CH_CFG);
 
   Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_SPI_OK;
   return TRUE;
@@ -480,18 +495,43 @@ static VOID StartHardware(ZUMA_TOUCH_EXT *Ext) {
 
   if (Ext->UsiBase) {
     Ext->Status.usi_con = Rd32(Ext->UsiBase, ZUMA_USI_OFF);
+    Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+    KeStallExecutionProcessor(10);
+    Ext->Status.usi_con_after = Rd32(Ext->UsiBase, ZUMA_USI_OFF);
   }
   if (Ext->PinNBase) {
     Ext->Status.gpn0_con = Rd32(Ext->PinNBase, 0x00);
     Ext->Status.gpn0_dat = Rd32(Ext->PinNBase, 0x04);
   }
   if (Ext->PinPBase) {
-    Ext->Status.gpp21_con = Rd32(Ext->PinPBase, 0x20);
-    Ext->Status.gpp21_dat = Rd32(Ext->PinPBase, 0x24);
+    /* gpp19=0x00, gpp20=0x20, gpp21=0x40 */
+    ULONG Con = Rd32(Ext->PinPBase, 0x40);
+    ULONG Dat = Rd32(Ext->PinPBase, 0x44);
+    Ext->Status.gpp21_con = Con;
+    Ext->Status.gpp21_dat = Dat;
+    /* Ensure ts_reset (gpp21[2]) is configured as output HIGH */
+    Con = (Con & ~(0xFu << 8)) | (0x1u << 8);
+    Wr32(Ext->PinPBase, 0x40, Con);
+    Wr32(Ext->PinPBase, 0x44, Dat | (1u << 2));
   }
 
   if (!SpiInit(Ext)) return;
   GoodixProbe(Ext);
+
+  if (Ext->Status.probe_stage < ZUMA_TOUCH_STAGE_FW_OK && Ext->PinPBase) {
+    /* Pulse ts_reset (gpp21[2]) LOW 15 ms, then HIGH 120 ms, and retry */
+    LARGE_INTEGER Delay;
+    ULONG Dat = Rd32(Ext->PinPBase, 0x44);
+    Wr32(Ext->PinPBase, 0x44, Dat & ~(1u << 2));
+    Delay.QuadPart = -150000LL; /* 15 ms */
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    Wr32(Ext->PinPBase, 0x44, Dat | (1u << 2));
+    Delay.QuadPart = -1200000LL; /* 120 ms */
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    Ext->Status.gpp21_con = Rd32(Ext->PinPBase, 0x40);
+    Ext->Status.gpp21_dat = Rd32(Ext->PinPBase, 0x44);
+    GoodixProbe(Ext);
+  }
 
   if (Ext->Status.touch_data_addr != 0 && Ext->VhfHandle) {
     NTSTATUS St = VhfStart(Ext->VhfHandle);

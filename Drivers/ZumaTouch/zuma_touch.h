@@ -57,5 +57,10 @@ typedef struct _ZUMA_TOUCH_STATUS {
   uint8_t  last_count;
   uint8_t  last_status;
   uint16_t reserved1;
+
+  uint32_t usi_con_after;
+  uint32_t usi_ip_con;
+  uint32_t usi_ip_opt;
+  uint32_t spi_ch_cfg_after;
 } ZUMA_TOUCH_STATUS;
 #pragma pack(pop)
