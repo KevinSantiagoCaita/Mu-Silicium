@@ -1095,7 +1095,8 @@ RkgEngineQueryInfo (PRKG_ENGINE Eng, ULONG QueryType, PVOID Out, ULONG OutSize, 
   case RKGPU_PANTHOR_DEV_QUERY_GPU_INFO:
 #ifdef ZUMA_MALI_G715
     GpuOut = Eng->GpuInfo;
-    GpuOut.gpu_id = 0xA8670005u;   // Mali-G610 (v10) for Stage G3a prebuilt UMD test; real shader/l2/tiler/mem preserved
+    GpuOut.gpu_id = 0xA8670005u;   // Mali-G610 (v10) for Stage G3a prebuilt UMD test
+    GpuOut.core_features = 0u;     // gpu_variant=0 to match Mali-G610 entry in pan_model.c
     Src = &GpuOut;
 #else
     Src = &Eng->GpuInfo;
