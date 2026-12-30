@@ -18,10 +18,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            meson ninja-build python3-mako python3-yaml bison flex pkg-config \
+            ninja-build python3-pip python3-mako python3-yaml bison flex pkg-config \
             llvm-18-dev libclang-18-dev libclc-18-dev libllvmspirvlib-18-dev \
             libclang-cpp18-dev spirv-tools glslang-tools libdrm-dev zlib1g-dev \
             build-essential git
+          sudo pip3 install --break-system-packages --upgrade meson
 
       - name: Clone rk3588gpu-mesa and apply v11 backport
         run: |
