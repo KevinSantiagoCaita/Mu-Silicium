@@ -8,75 +8,9 @@ on:
       - '.github/workflows/build_zumamali_panvk.yml'
 
 jobs:
-  pregen-v11:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Checkout Mu-Silicium
-        uses: actions/checkout@v4
-
-      - name: Install host build dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ninja-build python3-pip python3-mako python3-yaml bison flex pkg-config \
-            llvm-18-dev libclang-18-dev libclc-18-dev libllvmspirvlib-18-dev \
-            libclang-cpp18-dev spirv-tools glslang-tools libdrm-dev zlib1g-dev \
-            build-essential git
-          python3 -m pip install --no-input --break-system-packages --upgrade meson
-
-      - name: Clone rk3588gpu-mesa and apply v11 backport
-        run: |
-          git clone --depth=1 https://github.com/Meari-Prototype/rk3588gpu-mesa.git mesa
-          python3 Drivers/ZumaMaliMesa/apply_v11.py mesa
-
-      - name: Build host tools and generate libpan_v11
-        run: |
-          set -euo pipefail
-          meson setup host mesa -Dbuildtype=release \
-            -Dc_args=-Wno-error=missing-prototypes \
-            -Dgallium-drivers=panfrost -Dvulkan-drivers= -Dplatforms= \
-            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=disabled \
-            -Dmesa-clc=enabled -Dprecomp-compiler=enabled -Dllvm=enabled -Dshared-llvm=enabled \
-            -Dvalgrind=disabled -Dlibunwind=disabled
-          ninja -C host -j "$(nproc)" \
-            src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 src/panfrost/clc/panfrost_compile
-          mkdir -p tools
-          cp host/src/compiler/clc/mesa_clc host/src/compiler/spirv/vtn_bindgen2 host/src/panfrost/clc/panfrost_compile tools/
-          export PATH="$PWD/tools:$PATH"
-
-          meson setup pregen mesa -Dbuildtype=release -Db_ndebug=true \
-            -Dgallium-drivers=panfrost -Dvulkan-drivers= -Dplatforms= \
-            -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dgles1=disabled -Dgles2=disabled \
-            -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system \
-            -Dvalgrind=disabled -Dlibunwind=disabled -Dshader-cache=disabled -Dzstd=disabled \
-            -Dvideo-codecs=
-          ninja -C pregen -j "$(nproc)" \
-            src/panfrost/libpan/libpan_v11.spv \
-            src/panfrost/libpan/libpan_v11.cpp \
-            src/panfrost/libpan/libpan_shaders_v11.c
-
-          mkdir -p out_v11
-          cp pregen/src/panfrost/libpan/libpan_v11.spv \
-             pregen/src/panfrost/libpan/libpan_v11.cpp \
-             pregen/src/panfrost/libpan/libpan_v11.h \
-             pregen/src/panfrost/libpan/libpan_shaders_v11.c \
-             pregen/src/panfrost/libpan/libpan_shaders_v11.h \
-             out_v11/
-          ls -la out_v11/
-
-      - name: Upload libpan-v11 artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: libpan-v11
-          path: out_v11/*
-
   build-panvk-arm64:
-    needs: pregen-v11
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - name: Checkout Mu-Silicium
         uses: actions/checkout@v4
@@ -86,12 +20,7 @@ jobs:
         run: |
           git clone --depth=1 https://github.com/Meari-Prototype/rk3588gpu-mesa.git mesa
           git clone --depth=1 https://github.com/Meari-Prototype/rk3588gpu-win.git rkwin
-
-      - name: Download libpan-v11 into pregen dir
-        uses: actions/download-artifact@v4
-        with:
-          name: libpan-v11
-          path: rkwin/mesa/pregen
+          Copy-Item Drivers\ZumaMaliMesa\pregen\* rkwin\mesa\pregen\ -Force
 
       - name: Apply v11 backport
         shell: pwsh
@@ -100,8 +29,14 @@ jobs:
       - name: Install Python build tools and glslang
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip meson ninja mako pyyaml
-          choco install -y glslang --no-progress
+          python -m pip install --no-input --upgrade meson ninja mako pyyaml
+          $url = "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-Release.zip"
+          Invoke-WebRequest -Uri $url -OutFile glslang.zip
+          Expand-Archive -Path glslang.zip -DestinationPath glslang -Force
+          $bin = (Get-ChildItem -Path glslang -Filter "glslangValidator.exe" -Recurse | Select-Object -First 1).DirectoryName
+          if (-not $bin) { throw "glslangValidator.exe not found in archive!" }
+          echo "GLSLANG_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          echo "$bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Build vulkan_panfrost.dll (ARM64, PAN_ARCH=11)
         shell: cmd
@@ -118,7 +53,6 @@ jobs:
 
           set LLVM_BIN=!VS_PATH!\VC\Tools\Llvm\x64\bin
           if not exist "!LLVM_BIN!\clang-cl.exe" (
-            echo clang-cl.exe not found at !LLVM_BIN!, checking PATH/Program Files...
             if exist "C:\Program Files\LLVM\bin\clang-cl.exe" set LLVM_BIN=C:\Program Files\LLVM\bin
           )
           if not exist "!LLVM_BIN!\clang-cl.exe" (
@@ -173,7 +107,7 @@ jobs:
           set PREGEN=%CD%\rkwin\mesa\pregen
           set WINSHIM=%CD%\rkwin\mesa\winshim
           set DRVDIR=%CD%\Drivers\ZumaMaliWddm\driver
-          set PATH=!LLVM_BIN!;C:\ProgramData\chocolatey\bin;%PATH%
+          set PATH=!LLVM_BIN!;!GLSLANG_BIN!;%PATH%
 
           meson setup build-arm64 mesa ^
             --cross-file aarch64-clangcl.txt ^
