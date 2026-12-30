@@ -6,7 +6,7 @@ Signature   = "$WINDOWS NT$"
 Class       = Display
 ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
 Provider    = %Provider%
-DriverVer   = 12/30/2026,30.26.1230.1
+DriverVer   = 12/30/2026,30.26.1230.2
 CatalogFile = zuma_mali_wddm.cat
 PnpLockdown = 1
 
@@ -29,7 +29,12 @@ mali_csffw.bin = 1
 [Gpu_Device.NT]
 FeatureScore = 0xD1
 CopyFiles    = Gpu_CopyFiles
+AddReg       = Gpu_Software_AddReg
 AddReg       = Gpu_HardwareInformation_AddReg
+
+[Gpu_Software_AddReg]
+HKR,,UserModeDriverName,0x00010000,"%13%\rk3588gpu_umd.dll","%13%\rk3588gpu_umd.dll","%13%\rk3588gpu_umd.dll"
+HKR,,UserModeDriverNameWow,0x00010000,"%13%\rk3588gpu_umd_x86.dll","%13%\rk3588gpu_umd_x86.dll","%13%\rk3588gpu_umd_x86.dll"
 
 [Gpu_CopyFiles]
 rk3588gpu.sys
