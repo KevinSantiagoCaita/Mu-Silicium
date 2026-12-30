@@ -318,6 +318,62 @@ PANVK_VIDEO_GPU_PER_ARCH(12);""",
    FIFTHGEN_MODEL(0xc800, 4, "G720",  "TTIx",""",
     )
 
+    # Gallium panfrost: add v11 (Mali-G715 / G615)
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/meson.build",
+        """elif host_machine.system() == 'windows'
+  panfrost_versions = ['10', '12', '13']
+else
+  panfrost_versions = ['4', '5', '6', '7', '9', '10', '12', '13']""",
+        """elif host_machine.system() == 'windows'
+  panfrost_versions = ['10', '11', '12', '13']
+else
+  panfrost_versions = ['4', '5', '6', '7', '9', '10', '11', '12', '13']""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/meson.build",
+        "  elif ver in ['10', '12', '13']",
+        "  elif ver in ['10', '11', '12', '13']",
+    )
+
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_screen.h",
+        """void panfrost_cmdstream_screen_init_v10(struct panfrost_screen *screen);
+void panfrost_cmdstream_screen_init_v12(struct panfrost_screen *screen);""",
+        """void panfrost_cmdstream_screen_init_v10(struct panfrost_screen *screen);
+void panfrost_cmdstream_screen_init_v11(struct panfrost_screen *screen);
+void panfrost_cmdstream_screen_init_v12(struct panfrost_screen *screen);""",
+    )
+
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_screen.c",
+        """   case 10:
+      panfrost_cmdstream_screen_init_v10(screen);
+      break;
+#ifndef PAN_V10_ONLY
+   case 12:""",
+        """   case 10:
+      panfrost_cmdstream_screen_init_v10(screen);
+      break;
+   case 11:
+      panfrost_cmdstream_screen_init_v11(screen);
+      break;
+#ifndef PAN_V10_ONLY
+   case 12:""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_screen.c",
+        "   caps->max_viewports = (dev->arch == 10 && screen->gs_enabled) ? PAN_MAX_VIEWPORTS : 1;",
+        "   caps->max_viewports = ((dev->arch == 10 || dev->arch == 11) && screen->gs_enabled) ? PAN_MAX_VIEWPORTS : 1;",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_screen.c",
+        """   caps->vs_layer_viewport = caps->tes_layer_viewport =
+      (dev->arch == 10 && screen->gs_enabled);""",
+        """   caps->vs_layer_viewport = caps->tes_layer_viewport =
+      ((dev->arch == 10 || dev->arch == 11) && screen->gs_enabled);""",
+    )
+
 
 if __name__ == "__main__":
     main()

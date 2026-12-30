@@ -1,0 +1,176 @@
+name: Build ZumaMali D3D11 v11 ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Drivers/ZumaMaliMesa/apply_v11.py'
+      - '.github/workflows/build_zumamali_d3d11.yml'
+
+jobs:
+  build-d3d11-arm64:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - name: Checkout Mu-Silicium
+        uses: actions/checkout@v4
+
+      - name: Clone rk3588gpu-mesa and rk3588gpu-win
+        shell: pwsh
+        run: |
+          git clone --depth=1 https://github.com/Meari-Prototype/rk3588gpu-mesa.git mesa
+          git clone --depth=1 https://github.com/Meari-Prototype/rk3588gpu-win.git rkwin
+          Copy-Item Drivers\ZumaMaliMesa\pregen\* rkwin\mesa\pregen\ -Force
+
+      - name: Apply v11 backport
+        shell: pwsh
+        run: python Drivers/ZumaMaliMesa/apply_v11.py mesa
+
+      - name: Install Python build tools, glslang, winflexbison, and WDK headers
+        shell: pwsh
+        run: |
+          python -m pip install --no-input --upgrade meson ninja mako pyyaml
+
+          $url = "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip"
+          Invoke-WebRequest -Uri $url -OutFile glslang.zip
+          Expand-Archive -Path glslang.zip -DestinationPath glslang -Force
+          $exe = Get-ChildItem -Path glslang -Filter "glslang*.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "glslang exe not found in archive!" }
+          $bin = $exe.DirectoryName
+          $val = Join-Path $bin "glslangValidator.exe"
+          if (-not (Test-Path $val)) { Copy-Item $exe.FullName $val }
+          echo "GLSLANG_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          echo "$bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+          try {
+            $fbUrl = "https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip"
+            Invoke-WebRequest -Uri $fbUrl -OutFile winflexbison.zip
+            Expand-Archive -Path winflexbison.zip -DestinationPath winflexbison -Force
+            $fbExe = Get-ChildItem -Path winflexbison -Filter "win_flex.exe" -Recurse | Select-Object -First 1
+            if (-not $fbExe) { throw "win_flex.exe not found in archive!" }
+            $fbBin = $fbExe.DirectoryName
+            echo "WINFLEX_BIN=$fbBin" | Out-File -FilePath $env:GITHUB_ENV -Append
+            echo "$fbBin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          } catch {
+            Write-Host "Falling back to choco winflexbison3: $_"
+            choco install winflexbison3 --no-progress -y
+            $fbExe = Get-Command win_flex.exe -ErrorAction Stop
+            $fbBin = Split-Path -Parent $fbExe.Source
+            echo "WINFLEX_BIN=$fbBin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          }
+
+          nuget install Microsoft.Windows.WDK.x64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          $wdkInc = (Resolve-Path "wdk_pkgs\Microsoft.Windows.WDK.x64.10.0.26100.6584\c\Include\10.0.26100.0").Path
+          foreach ($hdr in @("um\d3d10umddi.h", "shared\d3dkmddi.h")) {
+            $full = Join-Path $wdkInc $hdr
+            if (-not (Test-Path $full)) { throw "Missing WDK header: $full" }
+          }
+          echo "WDK_INC=$wdkInc" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "WDK_INC=$wdkInc"
+
+      - name: Build rk3588gpu_umd.dll (ARM64, PAN_ARCH=11)
+        shell: cmd
+        run: |
+          setlocal enabledelayedexpansion
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath`) do set VS_PATH=%%i
+          if not defined VS_PATH (
+            echo VS ARM64 tools not found!
+            exit /b 1
+          )
+          echo VS_PATH=!VS_PATH!
+          call "!VS_PATH!\VC\Auxiliary\Build\vcvarsall.bat" x64_arm64
+          if errorlevel 1 exit /b 1
+
+          set LLVM_BIN=!VS_PATH!\VC\Tools\Llvm\x64\bin
+          if not exist "!LLVM_BIN!\clang-cl.exe" (
+            if exist "C:\Program Files\LLVM\bin\clang-cl.exe" set LLVM_BIN=C:\Program Files\LLVM\bin
+          )
+          if not exist "!LLVM_BIN!\clang-cl.exe" (
+            echo clang-cl.exe not found!
+            exit /b 1
+          )
+          echo LLVM_BIN=!LLVM_BIN!
+
+          set LLVM_FWD=!LLVM_BIN:\=/!
+          (
+            echo [constants]
+            echo llvm = '!LLVM_FWD!'
+            echo [binaries]
+            echo c       = [llvm / 'clang-cl.exe', '--target=aarch64-pc-windows-msvc']
+            echo cpp     = [llvm / 'clang-cl.exe', '--target=aarch64-pc-windows-msvc']
+            echo c_ld    = llvm / 'lld-link.exe'
+            echo cpp_ld  = llvm / 'lld-link.exe'
+            echo ar      = llvm / 'llvm-lib.exe'
+            echo windres = llvm / 'llvm-rc.exe'
+            echo [built-in options]
+            echo c_args   = ['/volatile:ms', '-Wno-pointer-arith', '-Wno-gnu-statement-expression', '-Wno-microsoft-anon-tag']
+            echo cpp_args = ['/volatile:ms']
+            echo b_vscrt       = 'mt'
+            echo c_link_args   = ['/NODEFAULTLIB:libucrt.lib', 'ucrt.lib', '/OPT:REF', '/OPT:NOICF']
+            echo cpp_link_args = ['/NODEFAULTLIB:libucrt.lib', 'ucrt.lib', '/OPT:REF', '/OPT:NOICF']
+            echo [properties]
+            echo needs_exe_wrapper = true
+            echo [host_machine]
+            echo system     = 'windows'
+            echo cpu_family = 'aarch64'
+            echo cpu        = 'aarch64'
+            echo endian     = 'little'
+          ) > aarch64-clangcl.txt
+
+          (
+            echo [constants]
+            echo llvm = '!LLVM_FWD!'
+            echo [binaries]
+            echo c       = [llvm / 'clang-cl.exe', '--target=x86_64-pc-windows-msvc']
+            echo cpp     = [llvm / 'clang-cl.exe', '--target=x86_64-pc-windows-msvc']
+            echo c_ld    = llvm / 'lld-link.exe'
+            echo cpp_ld  = llvm / 'lld-link.exe'
+            echo ar      = llvm / 'llvm-lib.exe'
+            echo windres = llvm / 'llvm-rc.exe'
+            echo [host_machine]
+            echo system     = 'windows'
+            echo cpu_family = 'x86_64'
+            echo cpu        = 'x86_64'
+            echo endian     = 'little'
+          ) > build-x64-clangcl.txt
+
+          set PREGEN=%CD%\rkwin\mesa\pregen
+          set WINSHIM=%CD%\rkwin\mesa\winshim
+          set DRVDIR=%CD%\Drivers\ZumaMaliWddm\driver
+          set INCLUDE=!WDK_INC!\um;!WDK_INC!\shared;!INCLUDE!
+          set PATH=!LLVM_BIN!;!GLSLANG_BIN!;!WINFLEX_BIN!;%PATH%
+
+          meson setup build-d3d11-arm64 mesa ^
+            --cross-file aarch64-clangcl.txt ^
+            --native-file build-x64-clangcl.txt ^
+            --buildtype=release -Db_ndebug=true ^
+            -Dplatforms=windows -Dvulkan-drivers=panfrost -Dgallium-drivers=panfrost,softpipe ^
+            -Dgallium-d3d10umd=true ^
+            -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dgbm=disabled -Dglx=disabled ^
+            -Dllvm=disabled -Dmesa-clc=system -Dprecomp-compiler=system ^
+            -Dshader-cache=enabled -Dzlib=enabled -Dzstd=disabled -Dexpat=disabled -Dxmlconfig=disabled ^
+            -Dvalgrind=disabled -Dlibunwind=disabled -Dperfetto=false -Dbuild-tests=false ^
+            -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dgallium-va=disabled ^
+            -Dmicrosoft-clc=disabled -Dspirv-to-dxil=false -Dspirv-tools=disabled ^
+            -Dpanthor-win=enabled ^
+            -Dpan-precomp-dir="!PREGEN!" ^
+            -Dpanthor-win-shim-dir="!WINSHIM!" ^
+            -Drk3588gpu-driver-dir="!DRVDIR!"
+          if errorlevel 1 exit /b 1
+
+          ninja -C build-d3d11-arm64 src/gallium/targets/d3d10umd/libgallium_d3d10.dll
+          if errorlevel 1 exit /b 1
+
+          mkdir out_d3d11
+          copy build-d3d11-arm64\src\gallium\targets\d3d10umd\libgallium_d3d10.dll out_d3d11\rk3588gpu_umd_arm64.dll
+          copy build-d3d11-arm64\src\gallium\targets\d3d10umd\libgallium_d3d10.dll out_d3d11\rk3588gpu_umd.dll
+          dir out_d3d11
+
+      - name: Upload ZumaMaliD3d11-ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZumaMaliD3d11-ARM64
+          path: out_d3d11/*
