@@ -10,11 +10,14 @@ on:
 jobs:
   pregen-v11:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout Mu-Silicium
         uses: actions/checkout@v4
 
       - name: Install host build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -22,7 +25,7 @@ jobs:
             llvm-18-dev libclang-18-dev libclc-18-dev libllvmspirvlib-18-dev \
             libclang-cpp18-dev spirv-tools glslang-tools libdrm-dev zlib1g-dev \
             build-essential git
-          sudo pip3 install --break-system-packages --upgrade meson
+          python3 -m pip install --no-input --break-system-packages --upgrade meson
 
       - name: Clone rk3588gpu-mesa and apply v11 backport
         run: |
@@ -73,6 +76,7 @@ jobs:
   build-panvk-arm64:
     needs: pregen-v11
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout Mu-Silicium
         uses: actions/checkout@v4
