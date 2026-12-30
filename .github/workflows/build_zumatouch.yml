@@ -70,12 +70,12 @@ jobs:
             "$drvDir\zuma_touch.c"
           if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
 
-          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:GsDriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF `
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:GsDriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF /NODEFAULTLIB `
             "/LIBPATH:$kmLibDir" `
             "/OUT:$outDir\ZumaTouch.sys" `
             "/PDB:$outDir\ZumaTouch.pdb" `
             "$objDir\zuma_touch.obj" `
-            ntoskrnl.lib hal.lib vhfkm.lib BufferOverflowFastFailK.lib
+            ntoskrnl.lib hal.lib vhfkm.lib BufferOverflowFastFailK.lib libcntpr.lib
           if ($LASTEXITCODE -ne 0) { throw "link.exe failed with exit code $LASTEXITCODE" }
 
           Copy-Item "$drvDir\zuma_touch.inf" "$outDir\zuma_touch.inf"
