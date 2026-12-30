@@ -53,15 +53,20 @@
 #define USI_OPTION          0xC8u
 #define USI_HWACG_CLKREQ_ON (1u << 1)
 #define USI_SW_CONF_SPI     0x2u
+#define USI_SW_CONF_I2C     0x4u
 
 #define S3C_CH_TX_ON        (1u << 0)
 #define S3C_CH_RX_ON        (1u << 1)
-#define S3C_CH_SW_RST       (1u << 5)
 #define S3C_CH_SLAVE        (1u << 4)
+#define S3C_CH_SW_RST       (1u << 5)
+#define S3C_CH_HS_EN        (1u << 6)
 #define S3C_CS_SIG_INACT    (1u << 0)
 #define S3C_CS_AUTO         (1u << 1)
 #define S3C_CS_NSC_CNT_2    (2u << 4)
+#define S3C_MODE_TXDMA_ON   (1u << 1)
+#define S3C_MODE_RXDMA_ON   (1u << 2)
 #define S3C_MODE_LOOPBACK   (1u << 3)
+#define S3C_MODE_TRAILCNT   (0x3FFu << 19)
 #define S3C_RX_FIFO_LVL(st) (((st) >> 15) & 0x1FFu)
 #define S3C_TX_FIFO_LVL(st) (((st) >> 6) & 0x1FFu)
 
@@ -210,8 +215,41 @@ static BOOLEAN IsDummyData(const UCHAR *Buf, ULONG Len) {
   return TRUE;
 }
 
+static VOID SpiFlushFifo(ZUMA_TOUCH_EXT *Ext) {
+  ULONG Ch, Mode, Loops;
+
+  Ch = Rd32(Ext->SpiBase, S3C_CH_CFG);
+  Ch &= ~(S3C_CH_RX_ON | S3C_CH_TX_ON);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, Ch);
+
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+
+  Ch = Rd32(Ext->SpiBase, S3C_CH_CFG);
+  Ch |= S3C_CH_SW_RST;
+  Ch &= ~(S3C_CH_HS_EN | S3C_CH_SLAVE);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, Ch);
+
+  for (Loops = 0; Loops < 1000u; Loops++) {
+    if (S3C_TX_FIFO_LVL(Rd32(Ext->SpiBase, S3C_SPI_STATUS)) == 0u) break;
+    KeStallExecutionProcessor(1);
+  }
+
+  for (Loops = 0; Loops < 1000u; Loops++) {
+    if (S3C_RX_FIFO_LVL(Rd32(Ext->SpiBase, S3C_SPI_STATUS)) > 0u) {
+      (void)Rd32(Ext->SpiBase, S3C_SPI_RX_DATA);
+    } else {
+      break;
+    }
+  }
+
+  Wr32(Ext->SpiBase, S3C_CH_CFG, 0u);
+
+  Mode = Rd32(Ext->SpiBase, S3C_MODE_CFG);
+  Mode &= ~(S3C_MODE_TXDMA_ON | S3C_MODE_RXDMA_ON);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG, Mode);
+}
+
 static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
-  ULONG Ch;
   if (!Ext->SpiBase) return FALSE;
 
   Ext->Status.spi_ch_cfg   = Rd32(Ext->SpiBase, S3C_CH_CFG);
@@ -223,32 +261,38 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
     return FALSE;
   }
 
-  /* Release USI v2 IP reset and keep clock active (disable auto clock-stop) */
+  /* Match Google s3c64xx_spi_runtime_resume(): switch USI to I2C, clear USI_CON, switch to SPI */
+  if (Ext->UsiBase) {
+    Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_I2C);
+    KeStallExecutionProcessor(5);
+  }
   Wr32(Ext->SpiBase, USI_CON, 0u);
   Wr32(Ext->SpiBase, USI_OPTION, USI_HWACG_CLKREQ_ON);
-  KeStallExecutionProcessor(10);
+  if (Ext->UsiBase) {
+    Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+    KeStallExecutionProcessor(10);
+    Ext->Status.usi_con_after = Rd32(Ext->UsiBase, ZUMA_USI_OFF);
+  } else {
+    KeStallExecutionProcessor(10);
+  }
   Ext->Status.usi_ip_con = Rd32(Ext->SpiBase, USI_CON);
   Ext->Status.usi_ip_opt = Rd32(Ext->SpiBase, USI_OPTION);
 
-  /* Enable SPI clock generator (ENCLK_ENABLE + prescaler 19) */
-  Wr32(Ext->SpiBase, S3C_CLK_CFG, S3C_CLK_VAL);
-  Wr32(Ext->SpiBase, S3C_MODE_CFG, 0);
-
-  /* Software reset SPI channel */
-  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
-  KeStallExecutionProcessor(10);
-  Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
-  Wr32(Ext->SpiBase, S3C_SPI_INT_EN, 0);
-  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Fu);
-  Wr32(Ext->SpiBase, S3C_SWAP_CFG, 0);
-  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0);
-
-  /* Master mode (bit 4 = 0), Mode 0 (CPOL=0, CPHA=0), leave CS inactive high */
-  Ch = 0;
-  Wr32(Ext->SpiBase, S3C_CH_CFG, Ch);
+  /* Match Google s3c64xx_spi_hwinit() (clk_from_cmu = true on exynos_spi_port_config) */
   Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+  Wr32(Ext->SpiBase, S3C_SPI_INT_EN, 0u);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Eu);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0u);
+  Wr32(Ext->SpiBase, S3C_SWAP_CFG, 0u);
+
+  SpiFlushFifo(Ext);
+
+  /* Master mode (bit 4 = 0), Mode 0 (CPOL=0, CPHA=0) */
+  Wr32(Ext->SpiBase, S3C_CH_CFG, 0u);
   Ext->Status.spi_ch_cfg_after = Rd32(Ext->SpiBase, S3C_CH_CFG);
-  Ext->Status.spi_mode_cfg     = Rd32(Ext->SpiBase, S3C_CLK_CFG);
+  Ext->Status.spi_mode_cfg     = Rd32(Ext->SpiBase, S3C_MODE_CFG);
 
   Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_SPI_OK;
   return TRUE;
@@ -257,44 +301,58 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
 static BOOLEAN SpiTransferEx(ZUMA_TOUCH_EXT *Ext, const UCHAR *Tx, UCHAR *Rx, ULONG Len, BOOLEAN Loopback) {
   ULONG Done = 0;
   ULONG i;
+  ULONG Chunk;
 
   if (!Ext->SpiBase || Len == 0) return FALSE;
 
-  /* Reset FIFOs cleanly before transaction */
-  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
-  KeStallExecutionProcessor(2);
-  Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
-  Wr32(Ext->SpiBase, S3C_CLK_CFG, S3C_CLK_VAL);
-  Wr32(Ext->SpiBase, S3C_MODE_CFG, Loopback ? S3C_MODE_LOOPBACK : 0u);
-  Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | (Len & 0xFFFFu));
-  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Fu);
+  SpiFlushFifo(Ext);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | (Loopback ? S3C_MODE_LOOPBACK : 0u));
 
-  /* gs101/zuma quirk: S3C64XX_SPI_QUIRK_CS_AUTO */
-  Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+  /* Match Google spi-s3c64xx.c enable_datapath() 3-write PACKET_CNT sequence */
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, (Len & 0xFFFFu));
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | (Len & 0xFFFFu));
+
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Eu);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0u);
+
+  /* Pre-fill first chunk into TX FIFO BEFORE enabling CH_CFG */
+  Chunk = (Len > 32u) ? 32u : Len;
+  for (i = 0; i < Chunk; i++) {
+    Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, Tx ? Tx[i] : 0xFFu);
+  }
+
+  /* Enable TX and RX channels (Master, Mode 0), then assert manual CS active-low */
   Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
-  KeStallExecutionProcessor(2);
+  Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
+
+  if (Loopback) {
+    Ext->Status.spi_ch_cfg_xfer   = Rd32(Ext->SpiBase, S3C_CH_CFG);
+    Ext->Status.spi_mode_cfg_xfer = Rd32(Ext->SpiBase, S3C_MODE_CFG);
+    Ext->Status.spi_pkt_cnt_xfer  = Rd32(Ext->SpiBase, S3C_PACKET_CNT);
+  }
 
   while (Done < Len) {
-    ULONG Chunk = Len - Done;
     ULONG Spin;
-    if (Chunk > 32) Chunk = 32;
-
-    for (i = 0; i < Chunk; i++) {
-      Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, Tx ? Tx[Done + i] : 0xFFu);
+    if (Done > 0) {
+      Chunk = Len - Done;
+      if (Chunk > 32u) Chunk = 32u;
+      for (i = 0; i < Chunk; i++) {
+        Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, Tx ? Tx[Done + i] : 0xFFu);
+      }
     }
 
     for (i = 0; i < Chunk; i++) {
       ULONG St = 0;
-      for (Spin = 0; Spin < 5000; Spin++) {
+      for (Spin = 0; Spin < 5000u; Spin++) {
         St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
-        if (S3C_RX_FIFO_LVL(St) > 0) break;
+        if (S3C_RX_FIFO_LVL(St) > 0u) break;
         KeStallExecutionProcessor(1);
       }
-      if (S3C_RX_FIFO_LVL(St) == 0) {
+      if (S3C_RX_FIFO_LVL(St) == 0u) {
         Ext->Status.spi_status = St;
         Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
-        Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
-        Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0);
+        SpiFlushFifo(Ext);
         Ext->Status.spi_errors++;
         return FALSE;
       }
@@ -308,8 +366,8 @@ static BOOLEAN SpiTransferEx(ZUMA_TOUCH_EXT *Ext, const UCHAR *Tx, UCHAR *Rx, UL
 
   KeStallExecutionProcessor(2);
   Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
-  Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
-  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, 0u);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
   return TRUE;
 }
 
@@ -594,32 +652,52 @@ static VOID EnableLdoIfOff(ZUMA_TOUCH_EXT *Ext, ULONG Ch2Desc, UCHAR Reg, uint32
 
 static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
   /*
-   * Touch ONLY the 6 exact USI2_HSI0 offsets from cal-if/zuma/cmucal-sfr.c
+   * Touch ONLY the exact verified USI2_HSI0 offsets from cal-if/zuma/cmucal-sfr.c
    * (CMU_HSI0 = 0x11000000). Never sweep!
+   * Read-only: 0x0680 (PLL_CON0_MUX_CLKCMU_HSI0_PERI_USER), 0x0800 (CONTROLLER_OPTION).
    */
   PHYSICAL_ADDRESS Pa;
   PUCHAR Cmu;
   static const ULONG GateOffs[4] = { 0x2120u, 0x20FCu, 0x2100u, 0x20BCu };
-  ULONG k;
+  ULONG k, Spin;
 
   Pa.QuadPart = 0x11000000ULL;
   Cmu = (PUCHAR)MmMapIoSpace(Pa, 0x4000, MmNonCached);
   if (!Cmu) return;
 
-  /* MUX_CLK_HSI0_USI2 = OSCCLK_HSI0 (1), DIV_CLK_HSI0_USI2 = div 1 (0) -> 24.576 / 4 = 6.144 MHz SCLK */
-  Wr32(Cmu, 0x101Cu, 1u);
-  Wr32(Cmu, 0x181Cu, 0u);
+  /* 1. Ungate all 4 USI2 gates first (clear AUTO_CLKGATING, set CG_VAL | MANUAL) */
   for (k = 0; k < 4u; k++) {
     ULONG v = Rd32(Cmu, GateOffs[k]);
-    v &= ~(1u << 28); /* disable auto clock gating */
-    v |= (1u << 21) | (1u << 20); /* CG_VAL=1, MANUAL=1 */
+    v &= ~(1u << 28);
+    v |= (1u << 21) | (1u << 20);
     Wr32(Cmu, GateOffs[k], v);
   }
-  /* QCH_CON_USI2_HSI0_QCH: ENABLE=0, CLOCK_REQ=1 */
+
+  /* 2. QCH_CON_USI2_HSI0_QCH: ENABLE=0, CLOCK_REQ=1 */
   Wr32(Cmu, 0x30CCu, 0x2u);
+
+  /* 3. MUX_CLK_HSI0_USI2 = OSCCLK_HSI0 (1), AUTO_CLKGATING=0; wait for BUSY==0 */
+  Wr32(Cmu, 0x101Cu, 0x1u);
+  for (Spin = 0; Spin < 1000u; Spin++) {
+    if ((Rd32(Cmu, 0x101Cu) & (1u << 16)) == 0u) break;
+    KeStallExecutionProcessor(1);
+  }
+
+  /* 4. DIV_CLK_HSI0_USI2 = div 1 (0), AUTO_CLKGATING=0; wait for BUSY==0 */
+  Wr32(Cmu, 0x181Cu, 0x0u);
+  for (Spin = 0; Spin < 1000u; Spin++) {
+    if ((Rd32(Cmu, 0x181Cu) & (1u << 16)) == 0u) break;
+    KeStallExecutionProcessor(1);
+  }
+
   KeStallExecutionProcessor(20);
   Ext->Status.cmu_ipclk_after = Rd32(Cmu, 0x20FCu);
   Ext->Status.cmu_gate_after  = Rd32(Cmu, 0x2120u);
+  Ext->Status.cmu_mux_after   = Rd32(Cmu, 0x101Cu);
+  Ext->Status.cmu_div_after   = Rd32(Cmu, 0x181Cu);
+  Ext->Status.cmu_qch_after   = Rd32(Cmu, 0x30CCu);
+  Ext->Status.cmu_peri_user   = Rd32(Cmu, 0x0680u);
+  Ext->Status.cmu_ctrl_opt    = Rd32(Cmu, 0x0800u);
 
   MmUnmapIoSpace(Cmu, 0x4000);
 }
