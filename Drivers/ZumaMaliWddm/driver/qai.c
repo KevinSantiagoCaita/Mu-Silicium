@@ -90,6 +90,9 @@
 #include "wddmif.h"
 #include "video.h"            // 视频节点表与运行时电源的查询（RkgVidNodes*、RkgVidRtpm*、RKG_VID_NODE_TABLE、NodeRefused）
 #include "dispout.h"          // 读 Dev->Disp->GpuDisplay 与 PortMask（StartDevice 缓存的开关结果）
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 #include "pwrsave.h"          // 段保留标志的组合判定 RkgPsSegPreserve（与主机单测 KMD-HIB-SEGF 组共用一份）
 #include "vopmmu.h"           // 光圈段：就绪位 RkgVopMmuReady 与页表规划里的光圈 IOVA 基址 RkgVopMmuTablePlan
 #include "gputhermal.h"       // ADAPTERPERFDATA 的温度与 ADAPTERPERFDATA_CAPS 的两项温度（单位 0.1 °C）
@@ -295,6 +298,16 @@ RkgQaiDriverCaps (_In_ PGPU_DEVICE Dev, _Out_writes_bytes_(OutSize) PVOID Out, _
   // 上下文句柄为空时照旧返回成功；上下文为空时 Blt / ColorFill 走不到拷贝那一段（那里要求 Disp 非空），落到最后
   // 一段返回 STATUS_NOT_SUPPORTED 并写原因（RkgDxgkPresentStub）。只计算变体不挂 DxgkDdiPresent，不报这一位。
   C->MiscCaps.Value |= (UINT)RkgDdiLevelContextlessPresent(RKG_DDI_LEVEL, 1u);
+#ifdef ZUMA_MALI_G715
+  if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    C->SupportSmoothRotation = TRUE;
+    C->PresentationCaps.NoScreenToScreenBlt = 1;
+    C->PresentationCaps.NoOverlapScreenBlt = 1;
+    C->PresentationCaps.DriverSupportsCddDwmInterop = 1;
+    C->FlipCaps.FlipOnVSyncMmIo = 1;
+    C->FlipCaps.FlipImmediateMmIo = 1;
+  }
+#endif
   // GpuDisplay = 1 时适配器是"完整图形驱动"（渲染 + 显示），按 WDDM 驱动与功能能力表（1.2 起，2.x 沿用）里
   // 对 Full graphics driver 标 M 的显示项补位；缺省 render-only 路径（GpuDisplay = 0）逐位不变。MCDM 是 ComputeOnly，
   // 不走这里（上面 #if 分支），显示能力保持 0。
@@ -512,6 +525,15 @@ RkgQaiDisplayDriverCapsExtension (_In_ PGPU_DEVICE Dev, _Out_writes_bytes_(OutSi
   DXGK_DISPLAY_DRIVERCAPS_EXTENSION *C = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION *)Out;
   uint32_t                           Bits;
 
+#ifdef ZUMA_MALI_G715
+  if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    if (OutSize < sizeof(*C)) {
+      return STATUS_BUFFER_TOO_SMALL;
+    }
+    RtlZeroMemory(C, sizeof(*C));
+    return STATUS_SUCCESS;
+  }
+#endif
   if (Dev->Disp == NULL || Dev->Disp->GpuDisplay == 0) {
     return STATUS_NOT_SUPPORTED;
   }
@@ -550,6 +572,18 @@ RkgQaiDisplayIdDescriptor (_In_ PGPU_DEVICE Dev, _In_reads_bytes_(InSize) const 
   const DXGK_QUERYDISPLAYIDIN *I = (const DXGK_QUERYDISPLAYIDIN *)In;
   DXGK_QUERYDISPLAYIDOUT      *O = (DXGK_QUERYDISPLAYIDOUT *)Out;
 
+#ifdef ZUMA_MALI_G715
+  if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    if (In == NULL || InSize < sizeof(*I) || Out == NULL || OutSize < sizeof(*O)) {
+      return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (I->TargetId != ZUMA_DISP_CHILD_UID) {
+      return STATUS_INVALID_PARAMETER;
+    }
+    O->Length = 0;
+    return STATUS_SUCCESS;
+  }
+#endif
   if (Dev->Disp == NULL || Dev->Disp->GpuDisplay == 0) {
     return STATUS_NOT_SUPPORTED;
   }

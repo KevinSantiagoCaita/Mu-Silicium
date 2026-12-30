@@ -503,6 +503,9 @@ typedef struct _GPU_DEVICE {
   ULONG               HandbackFailAt; // 0 = 关；1、2 = 停机交回的写回一步按没读回确认处理（取值见 dispout_calc.h 的 RKG_DISP_HBFAIL_*）
   // ---- 显示输出上下文（dispout.h 的 RKG_DISP）。GpuDisplay 与 Vop2Irq 都为 0 时为 NULL，显示挂钩直接返回 ----
   struct _RKG_DISP   *Disp;          // StopDevice/RemoveDevice 释放
+#ifdef ZUMA_MALI_G715
+  struct _ZUMA_DISP  *ZumaDisp;      // Pixel 8 GOP display output backend (Parameters\ZumaDisplay=1)
+#endif
   // ---- Mali 硬件性能计数器的实验开关（Parameters\HwCounters，StartDevice 读一次）。不是 1 时不分配、不写全局接口 ----
   ULONG               HwCounters;    // 1 = 装载固件时分配环形缓冲，全局初始化后打开计数器；其它值都按关处理
   volatile LONG       HwcRefusals[8]; // Escape 0x815 各失败原因的次数（下标 RKGPU_HWC_R_*）；同一原因只在第一次写日志

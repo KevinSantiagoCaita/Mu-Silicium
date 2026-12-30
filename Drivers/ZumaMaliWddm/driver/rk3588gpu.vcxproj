@@ -112,6 +112,7 @@
     <ClInclude Include="wddmif.h" />
     <!-- 显示输出公共头（RKG_DISP 与端口描述表） -->
     <ClInclude Include="dispout.h" />
+    <ClInclude Include="zuma_disp.h" />
     <ClInclude Include="dispout_state.h" />
     <ClInclude Include="dispout_scan_k.h" />
     <ClInclude Include="dispout_mode_k.h" />
@@ -279,6 +280,7 @@
     <!-- 第 0/1 段适配器与硬件层：device/hw/engine/log/acpi 去 WDF 重写或换传输层；
          fw 加自读固件；mem/mmu/iface 未改（只因链接依赖摘出） -->
     <ClCompile Include="device.c" />
+    <ClCompile Include="zuma_disp.c" />
     <ClCompile Include="video_hw.c" />
     <!-- 视频平台的 AV1 单元（VDPU981）与它的 Verisilicon IOMMU：AV1 序列的 MMIO 回调与探测单元 2 的探测体 -->
     <ClCompile Include="video_av1_hw.c" />

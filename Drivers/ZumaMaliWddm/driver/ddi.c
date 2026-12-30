@@ -44,6 +44,9 @@
 #include "video.h"            // GPU_VIDEO 的定义与视频域入口（RkgVidEncResDetach 等提交、复位、上下文的视频一半；
                               //   DestroyProcess 清视频作业的 RkgVidJobPurge）
 #include "dispout.h"          // RkgDispIrqInit / RkgDispControlInterrupt（显示中断与 ControlInterrupt）
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 #include "dispout_audio.h"    // RkgDispAudioDriverEntry：音频状态通知工作项的驱动对象
 #include "dispout_hwfq.h"     // RkgHwfqCalcHook：DriverEntry 按开关 HwFlipQueue 挂硬件翻转队列的实体（开关在 feature.c）
 #include "dispout_hwfq_k.h"   // 硬件翻转队列的三个实体 DDI（设日志缓冲、更新日志、设中断目标）
@@ -939,9 +942,15 @@ RkgLogQueryChildRelations (IN_CONST_PVOID MiniportDeviceContext,
 {
   PGPU_DEVICE Dev = (PGPU_DEVICE)MiniportDeviceContext;
   // GpuDisplay = 1 时路由到显示侧（两口表）；开关为 0 时走原本体。
-  NTSTATUS St = (Dev != NULL && Dev->Disp != NULL && Dev->Disp->GpuDisplay != 0)
-                    ? RkgDispQueryChildRelations(MiniportDeviceContext, ChildRelations, ChildRelationsSize)
-                    : RkgDxgkQueryChildRelations(MiniportDeviceContext, ChildRelations, ChildRelationsSize);
+  NTSTATUS St;
+#ifdef ZUMA_MALI_G715
+  if (Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    St = ZumaDispQueryChildRelations(MiniportDeviceContext, ChildRelations, ChildRelationsSize);
+  } else
+#endif
+  St = (Dev != NULL && Dev->Disp != NULL && Dev->Disp->GpuDisplay != 0)
+           ? RkgDispQueryChildRelations(MiniportDeviceContext, ChildRelations, ChildRelationsSize)
+           : RkgDxgkQueryChildRelations(MiniportDeviceContext, ChildRelations, ChildRelationsSize);
 
   GpuLog('I', "ddi: QueryChildRelations size %u (%u descriptor(s)) -> 0x%08x", ChildRelationsSize,
          ChildRelationsSize / (ULONG)sizeof(DXGK_CHILD_DESCRIPTOR), St);
@@ -960,6 +969,11 @@ RkgLogQueryChildStatus (IN_CONST_PVOID MiniportDeviceContext, INOUT_PDXGK_CHILD_
     Uid = ChildStatus->ChildUid;
     Type = (int)ChildStatus->Type;
   }
+#ifdef ZUMA_MALI_G715
+  if (Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    St = ZumaDispQueryChildStatus(MiniportDeviceContext, ChildStatus, NonDestructiveOnly);
+  } else
+#endif
   St = (Dev != NULL && Dev->Disp != NULL && Dev->Disp->GpuDisplay != 0)
            ? RkgDispQueryChildStatus(MiniportDeviceContext, ChildStatus, NonDestructiveOnly)
            : RkgDxgkQueryChildStatus(MiniportDeviceContext, ChildStatus, NonDestructiveOnly);
@@ -979,6 +993,11 @@ RkgLogQueryDeviceDescriptor (IN_CONST_PVOID MiniportDeviceContext, IN_ULONG Chil
     Offset = DeviceDescriptor->DescriptorOffset;
     Length = DeviceDescriptor->DescriptorLength;
   }
+#ifdef ZUMA_MALI_G715
+  if (Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    St = ZumaDispQueryDeviceDescriptor(MiniportDeviceContext, ChildUid, DeviceDescriptor);
+  } else
+#endif
   St = (Dev != NULL && Dev->Disp != NULL && Dev->Disp->GpuDisplay != 0)
            ? RkgDispQueryDeviceDescriptor(MiniportDeviceContext, ChildUid, DeviceDescriptor)
            : RkgDxgkQueryDeviceDescriptor(MiniportDeviceContext, ChildUid, DeviceDescriptor);
@@ -1399,6 +1418,11 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
        本次开机的 SystemStartOptions 带启动标记 RKGPUDISPLAY 时也挂（只管这一次开机）；
        StartDevice 沿用这里记下的值。 */
     DisplayDdi = RkgDispWantedAtLoad(RegistryPath);
+#ifdef ZUMA_MALI_G715
+    if (!DisplayDdi) {
+        (VOID)ZumaDispWantedAtLoad(RegistryPath);
+    }
+#endif
 
     /* 时序提交新接口的开关 SetTimings 与 DisplayDdi 同处读（DDI 表在 DxgkInitialize 前定）。没写时取缺省 1，
        在显示段内挂 DxgkDdiSetTimingsFromVidPn；注册表写 0 时槽位保持 NULL，时序提交走 DxgkDdiCommitVidPn。
@@ -1614,6 +1638,11 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
         GpuLog('I', "ddi: display DDIs hooked (GpuDisplay=1, %lu entries; reload the driver after changing the switch)",
                DisplayEntries);
     }
+#ifdef ZUMA_MALI_G715
+    else if (ZumaDispIsEnabledAtLoad()) {
+        ZumaDispHookDdi(&Init);
+    }
+#endif
 
     /* C 类一律不挂：RtlZeroMemory 之后保持 NULL。QueryCurrentFence 置 NULL（KMT 版本 >= 2000 时 dxgkrnl
        豁免）。ControlInterrupt / SubmitCommand / Present：MCDM 变体置 NULL（dxgkrnl 对 ComputeOnly 自填默认桩

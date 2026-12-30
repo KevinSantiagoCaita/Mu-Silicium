@@ -66,6 +66,9 @@
 #include "pg_hooks.h" // 调上层的表 RKG_PG_HOOKS：复位以外的调度、视频、显示与分配簿记只经 Dev->PgHooks 调
 #include "pgcoh.h"    // 诊断开关 CohFlushOnMap 的选页判定（纯函数，由主机单测覆盖）
 #include "pgproc.h"   // DestroyProcess 的前半与摘出活进程表（RkgPgDestroyBegin / RkgPgProcLiveRemove；编排在 ddi.c）
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 
 // =====================================================================================================================
 // 0. 常量、类型
@@ -3447,6 +3450,12 @@ NTSTATUS APIENTRY RkgDxgkBuildPagingBuffer(IN_CONST_HANDLE hAdapter, IN_PDXGKARG
     break;
   case DXGK_OPERATION_MAP_APERTURE_SEGMENT:
   case DXGK_OPERATION_UNMAP_APERTURE_SEGMENT:
+#ifdef ZUMA_MALI_G715
+    if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+      ZumaDispPagingAperture(Dev, A, (A->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) ? TRUE : FALSE);
+      break;
+    }
+#endif
     // 段 1 是光圈段，写 VOP2 的页表或改指哑页（经 RKG_PG_HOOKS.Aperture，dispout_core.c 的 RkgDispPagingAperture）；
     // 拒绝时也返回 SUCCESS（分页 DDI 只接受两个返回码）
     Dev->PgHooks->Aperture(Dev, A, (int32_t)N, (A->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) ? 1u : 0u);

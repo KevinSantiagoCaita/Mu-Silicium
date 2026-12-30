@@ -23,16 +23,24 @@ gMemoryDescriptor[] = {
   // ramoops / pstore persistent log window (4 MiB, uncached so marks survive warm reset)
   {"Ramoops Log",        0xFD3FF000, 0x00400000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED},
 
-  // Low-bank clean System RAM slices (verified against shiba_dump/iomem.txt)
+  // Low-bank clean System RAM slices (verified against shiba_live.dtb reserved-memory + iomem.txt)
   {"Low RAM 0",          0x82000000,  0x0E000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
   {"Low RAM 1",          0x97400000,  0x18C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
   {"Low RAM 2",          0xC0000000,  0x03000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
-  {"Low RAM 3",          0xC3100000,  0x14F00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
-  {"Low RAM 4",          0xE3800000,  0x04800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
-  {"Low RAM 5",          0xEB000000,  0x0B000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 3",          0xC3090000,  0x15070000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 5",          0xDE020000,  0x01FE0000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 6",          0xE3800000,  0x04800000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 7",          0xEB000000,  0x0B200000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
+  {"Low RAM 8",          0xF6201000,  0x025FF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK},
 
-  // High RAM window (0x881000000..0xA00000000 = 6,128 MiB, clear of 0x880000000..0x880FFFFFF)
-  {"High RAM",           0x881000000, 0x17F000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK},
+  // High RAM window (inside 0x881000000..0x9B2600000, clear of reserved regions):
+  // 0x884000000..0x9B2600000 = 4,838 MiB
+  {"High RAM",           0x884000000, 0x12E600000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK},
+  // Reusable shared-dma-pool CMA regions from DTB (normal NS DRAM, unused on Windows):
+  // vscaler (52 MiB) + faprev (24 MiB) + vframe (512 MiB) = 0x9BE400000..0x9E3000000
+  {"High CMA 0",         0x9BE400000, 0x024C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK},
+  // vstream (72 MiB) = 0x9FB800000..0xA00000000
+  {"High CMA 1",         0x9FB800000, 0x04800000,  AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK},
 
   // Register Regions (live DTB / iomem)
   {"GICD",               0x10400000, 0x00010000, AddDev, MMAP_IO, UNCACHEABLE, MmIO,   NS_DEVICE},

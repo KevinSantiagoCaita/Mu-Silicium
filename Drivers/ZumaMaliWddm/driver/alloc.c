@@ -76,6 +76,9 @@
 #include "surfdesc.h"
 #include "stdalloc.h"         // 标准分配的尺寸、行距与受理判定（纯逻辑，主机单测编同一份）
 #include "dispout.h"          // 读 Disp->GpuDisplay（StartDevice 缓存的开关结果）
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 #include "core_hooks.h"       // RKG_CORE_HOOKS：光圈段就绪位与页表目录（VopReady、VopTableDirPa）、描述分配的刷新率与旋转
 #include "histbuf.h"          // 历史缓冲的分配判定（RkgHistAllocVerdict，纯函数、有主机单测）
 
@@ -889,6 +892,11 @@ NTSTATUS APIENTRY RkgDxgkCreateAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXGKA
     SegIn.Displayable = Displayable ? 1u : 0u;
     SegIn.DisplayableNoCpu = (Displayable && (Priv.Base.Flags & RKG_ALLOC_PRIV_F_NO_CPU_VISIBLE) != 0) ? 1u : 0u;
     SegIn.GpuDisplay = (Dev->Disp != NULL) ? Dev->Disp->GpuDisplay : 0;
+#ifdef ZUMA_MALI_G715
+    if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled && Primary) {
+      SegIn.GpuDisplay = 1;
+    }
+#endif
     SegIn.Format = SurfFmt;
     SegIn.Layout = SurfLayout;                            // 共享表面的真实布局；线性与没有描述都是 0（= 线性）
     SegIn.Test = Test ? 1u : 0u;
@@ -902,6 +910,15 @@ NTSTATUS APIENTRY RkgDxgkCreateAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXGKA
     // 这一位，VidMm 把它放隐式系统内存段（段 0 的页表项是物理页号，渲染仍然）；ExplicitResidencyNotification 只能与
     // AccessedPhysically 同置，一起清。这种分配不能上屏，翻页在光圈未就绪时本来就被拒绝。表在而就绪为 0（显示引擎
     // 复位期间）不在此列：MAP/UNMAP 仍然写表。
+#ifdef ZUMA_MALI_G715
+    if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled && Primary) {
+      SegPlan.PreferredSeg = 1u;
+      SegPlan.ReadSet = 1u;
+      SegPlan.WriteSet = 1u;
+      SegPlan.AccessedPhysically = 1u;
+      SegPlan.CpuVisible = 1u;
+    } else
+#endif
     if (SegPlan.AccessedPhysically != 0u && Dev->CoreHooks->VopTableDirPa() == 0u) {
       if (InterlockedIncrement(&RkgAllocNoApTableSeq) == 1) {
         GpuLog('W', "alloc: create %u/%u: FlagsWddm2.AccessedPhysically 1 -> 0 and ExplicitResidencyNotification %u -> 0 "

@@ -11,6 +11,9 @@
 //   RkgPfnReadSwitch / RkgDispPfnSwitchValue / RkgPfnSwitchOn  周期帧通知开关的读取、缓存值与挂不挂两个 DDI 的判定
 #include "ddi_priv.h"         // 本组几份共用的内部声明（句柄 → 上下文、观察日志限频、互调的原型）
 #include "dispout.h"          // RkgDispIrqInit / RkgDispControlInterrupt（显示中断与 ControlInterrupt）
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 #include "dispout_vrr.h"      // RkgVrrCalcSwitch：周期帧通知开关 PeriodicFrame 借用的归一（Vrr 开关在 feature.c）
 
 // =====================================================================================================================
@@ -251,6 +254,11 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
      帧由 IDD 经 D3D 用户态驱动读回取走，这里只是让 dxgkrnl 放行。Blt / ColorFill 仍下面的 NOT_SUPPORTED（不做 CPU blt） */
   if (!P->Flags.Blt && !P->Flags.ColorFill &&
       (P->Flags.Flip || P->Flags.FlipWithNoWait || P->Flags.RedirectedFlip || P->Flags.FlipWithMultiPlaneOverlay)) {
+#ifdef ZUMA_MALI_G715
+    if (C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
+      ZumaDispNotifyPresent(C->Dev);
+    }
+#endif
     if (RkgObs(RKG_OBS_FLIP, &Nth)) {
       GpuLog('I', "ddi: Present #%ld (flip) context %p%s flags 0x%x interval %d dma %p size %u allocs src %u dst %u src %ld,%ld-%ld,%ld -> "
              "STATUS_SUCCESS (no DMA written; no display to flip)", Nth, hContext,
@@ -354,6 +362,11 @@ RkgDxgkControlInterruptStub (IN_CONST_HANDLE hAdapter, IN_CONST_DXGK_INTERRUPT_T
   PGPU_DEVICE Dev = (PGPU_DEVICE)hAdapter;
   LONG        Nth;
 
+#ifdef ZUMA_MALI_G715
+  if (InterruptType == DXGK_INTERRUPT_CRTC_VSYNC && Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
+    return ZumaDispControlInterrupt(hAdapter, InterruptType, EnableInterrupt);
+  }
+#endif
   // 有显示上下文时 CRTC_VSYNC 走实做（只动 VOP2 的 FS_FIELD 使能位）；其余类型和 Disp == NULL
   // 走下面的桩（记日志、返回 NOT_IMPLEMENTED）。
   if (InterruptType == DXGK_INTERRUPT_CRTC_VSYNC && Dev != NULL && Dev->Disp != NULL) {

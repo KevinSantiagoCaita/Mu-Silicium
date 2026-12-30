@@ -33,6 +33,9 @@
 #include "reset.h"                                   // GpuFwReloadAndStart（D0 温重启与整卡复位共用）
 #include "fwpath.h"                                  // 启动行按与 fw.c 相同的判据给出第一次要读的固件路径
 #include "dispout.h"                                 // RkgDispCreate/RkgDispDestroy 与 StartDevice 交给显示侧的资源和开关
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 #include "video_calc.h"                              // 视频窗口的识别（RkgVidCalcWinFromRes，header-only）
 #include "video_av1_calc.h"                          // AV1 两块窗口的识别（RkgVidAv1CalcWinFromRes，header-only）
 #include "video_venc_calc.h"                         // 编码核 0/1 四块窗口的识别（RkgVidVencCalcWinFromRes，header-only）
@@ -1871,6 +1874,11 @@ GpuReleaseHwLocked (PGPU_DEVICE Dev, PCSTR Why)
   // 照样释放，免得设备对象删除后永久泄漏。
   GpuFwFreeImage(Dev);
   RkgDispDestroy(Dev);                               // 显示上下文与 VOP2 映射
+#ifdef ZUMA_MALI_G715
+  if (Dev->ZumaDisp != NULL) {
+    ZumaDispStop(Dev);
+  }
+#endif
   GpuPoolFree(Dev);                                  // Leaked 时故意不释放
   GpuUnmapAll(Dev);
   RkgVidUnmapAll(Dev);                               // 视频窗口与 GPU 寄存器窗口一起解除映射（video_hw.c）
@@ -2462,6 +2470,11 @@ RkgDxgkStartDevice (IN_CONST_PVOID MiniportDeviceContext, IN_PDXGK_START_INFO Dx
     (VOID)RkgDispStart(Dev);
     // GpuDisplay = 1 时报 1 源；子设备数按 PortMask、与 QueryChildRelations 同口径（RkgDispCalcChildTable）：bit0 恒报 1 子，bit1 置位后 2 子，bit2 置位后 3 子；开关不设（或只有 Vop2Irq）时保持 0 源 0 子。报源要用接管写下的 FwScanPa，所以在接管之后。
     RkgDispCounts(Dev, NumberOfVideoPresentSources, NumberOfChildren);
+#ifdef ZUMA_MALI_G715
+    if (ZumaDispIsEnabledAtLoad() && (Dev->Disp == NULL || Dev->Disp->GpuDisplay == 0)) {
+      (VOID)ZumaDispStart(Dev, NumberOfVideoPresentSources, NumberOfChildren);
+    }
+#endif
   }
   RkgLockRelease(&Dev->CtlLock);
   if (!NT_SUCCESS(Status)) {

@@ -1,0 +1,1261 @@
+// SPDX-License-Identifier: MIT
+// zuma_disp.c: Google Pixel 8 (Tensor G3 / shiba) GOP display output backend for rk3588gpu.sys.
+//
+// Owns the UEFI GOP framebuffer (0xFAC00000 or acquired via DxgkCbAcquirePostDisplayOwnership),
+// exposes a single 1080x2400@60Hz internal display output (Source 0 -> Target 1), tracks
+// Segment 1 aperture MDL mappings from BuildPagingBuffer, copies frames to Write-Combined
+// GOP memory from a high-priority PASSIVE_LEVEL worker thread, and generates 60 Hz VSync.
+
+#include "rk3588gpu.h"
+#include "zuma_disp.h"
+
+#ifdef ZUMA_MALI_G715
+
+#define ZUMA_DISP_TAG 'DmuZ'
+
+static BOOLEAN gZumaDisplayAtLoad = FALSE;
+
+BOOLEAN
+ZumaDispIsEnabledAtLoad (VOID)
+{
+  return gZumaDisplayAtLoad;
+}
+
+BOOLEAN
+ZumaDispWantedAtLoad (_In_ PUNICODE_STRING RegistryPath)
+{
+  UNICODE_STRING    ParamSubKey = RTL_CONSTANT_STRING(L"Parameters");
+  UNICODE_STRING    ValName = RTL_CONSTANT_STRING(L"ZumaDisplay");
+  OBJECT_ATTRIBUTES Oa;
+  HANDLE            SvcKey = NULL;
+  HANDLE            ParamKey = NULL;
+  UCHAR             Buf[sizeof(KEY_VALUE_PARTIAL_INFORMATION) + sizeof(ULONG)];
+  ULONG             RetLen = 0;
+  NTSTATUS          St;
+
+  gZumaDisplayAtLoad = FALSE;
+  if (RegistryPath == NULL || RegistryPath->Buffer == NULL || RegistryPath->Length == 0) {
+    return FALSE;
+  }
+
+  InitializeObjectAttributes(&Oa, RegistryPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+  St = ZwOpenKey(&SvcKey, KEY_READ, &Oa);
+  if (!NT_SUCCESS(St)) {
+    return FALSE;
+  }
+
+  InitializeObjectAttributes(&Oa, &ParamSubKey, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, SvcKey, NULL);
+  St = ZwOpenKey(&ParamKey, KEY_READ, &Oa);
+  ZwClose(SvcKey);
+  if (!NT_SUCCESS(St)) {
+    return FALSE;
+  }
+
+  RtlZeroMemory(Buf, sizeof(Buf));
+  St = ZwQueryValueKey(ParamKey, &ValName, KeyValuePartialInformation, Buf, sizeof(Buf), &RetLen);
+  ZwClose(ParamKey);
+  if (NT_SUCCESS(St)) {
+    PKEY_VALUE_PARTIAL_INFORMATION Info = (PKEY_VALUE_PARTIAL_INFORMATION)Buf;
+    if (Info->Type == REG_DWORD && Info->DataLength == sizeof(ULONG)) {
+      ULONG Val = *(const ULONG *)Info->Data;
+      if (Val != 0) {
+        gZumaDisplayAtLoad = TRUE;
+      }
+    }
+  }
+
+  GpuLog('I', "zumadisp: Parameters\\ZumaDisplay = %u", (ULONG)gZumaDisplayAtLoad);
+  return gZumaDisplayAtLoad;
+}
+
+/* ---- Helpers ---- */
+
+static VOID
+ZumaDispFillVideoSignal (_In_ PZUMA_DISP Disp, _Out_ D3DKMDT_VIDEO_SIGNAL_INFO *Sig)
+{
+  ULONG W = Disp->Width;
+  ULONG H = Disp->Height;
+  ULONG VTotal = H + 20u;
+  ULONG HTotal = W + 40u;
+
+  RtlZeroMemory(Sig, sizeof(*Sig));
+  Sig->VideoStandard = D3DKMDT_VSS_OTHER;
+  Sig->TotalSize.cx = (LONG)HTotal;
+  Sig->TotalSize.cy = (LONG)VTotal;
+  Sig->ActiveSize.cx = (LONG)W;
+  Sig->ActiveSize.cy = (LONG)H;
+  Sig->VSyncFreq.Numerator = ZUMA_DISP_REFRESH_HZ;
+  Sig->VSyncFreq.Denominator = 1u;
+  Sig->HSyncFreq.Numerator = VTotal * ZUMA_DISP_REFRESH_HZ;
+  Sig->HSyncFreq.Denominator = 1u;
+  Sig->PixelRate = (SIZE_T)((ULONG64)HTotal * (ULONG64)VTotal * (ULONG64)ZUMA_DISP_REFRESH_HZ);
+  Sig->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+}
+
+/* ---- DPC & Worker ---- */
+
+static VOID
+ZumaDispFlipDpc (_In_ PKDPC Dpc, _In_opt_ PVOID DeferredContext, _In_opt_ PVOID SystemArgument1, _In_opt_ PVOID SystemArgument2)
+{
+  PZUMA_DISP Disp = (PZUMA_DISP)DeferredContext;
+  UNREFERENCED_PARAMETER(Dpc);
+  UNREFERENCED_PARAMETER(SystemArgument1);
+  UNREFERENCED_PARAMETER(SystemArgument2);
+  if (Disp != NULL) {
+    KeSetEvent(&Disp->FlipEvent, IO_NO_INCREMENT, FALSE);
+  }
+}
+
+static VOID
+ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
+{
+  SIZE_T  FrameBytes;
+  ULONG   RowBytes;
+  PUCHAR  SrcBase = NULL;
+  PUCHAR  DstBase;
+  ULONG   i;
+
+  if (Disp->FbVa == NULL || !Disp->Visible || OffsetBytes == (ULONG64)-1LL) {
+    return;
+  }
+
+  RowBytes = Disp->Width * 4u;
+  FrameBytes = (SIZE_T)Disp->Pitch * (SIZE_T)Disp->Height;
+  if (FrameBytes > Disp->FbSize) {
+    FrameBytes = Disp->FbSize;
+  }
+
+  ExAcquireFastMutex(&Disp->SlotLock);
+  for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
+    ZUMA_DISP_SLOT *S = &Disp->Slots[i];
+    if (!S->Active || S->KernelVa == NULL) {
+      continue;
+    }
+    if (OffsetBytes >= S->OffsetBytes) {
+      ULONG64 Delta = OffsetBytes - S->OffsetBytes;
+      if (Delta + (ULONG64)((SIZE_T)RowBytes * (SIZE_T)Disp->Height) <= (ULONG64)S->SizeBytes) {
+        SrcBase = (PUCHAR)S->KernelVa + Delta;
+        break;
+      }
+      /* Fallback: accept if slot covers at least one scanline-packed frame */
+      if (Delta < (ULONG64)S->SizeBytes && (S->SizeBytes - (SIZE_T)Delta) >= FrameBytes) {
+        SrcBase = (PUCHAR)S->KernelVa + Delta;
+        break;
+      }
+    }
+  }
+
+  if (SrcBase != NULL) {
+    DstBase = (PUCHAR)Disp->FbVa;
+    if (Disp->Pitch == RowBytes) {
+      RtlCopyMemory(DstBase, SrcBase, (SIZE_T)RowBytes * (SIZE_T)Disp->Height);
+    } else {
+      ULONG y;
+      for (y = 0; y < Disp->Height; y++) {
+        RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
+                      SrcBase + (SIZE_T)y * RowBytes,
+                      RowBytes);
+      }
+    }
+    KeMemoryBarrier();
+    InterlockedIncrement(&Disp->CopyCount);
+  } else {
+    LONG Miss = InterlockedIncrement(&Disp->CopyMissCount);
+    if (Miss <= 8 || (Miss % 256) == 0) {
+      GpuLog('W', "zumadisp: copy miss #%ld offset=0x%llx (no matching aperture slot)", Miss, OffsetBytes);
+    }
+  }
+  ExReleaseFastMutex(&Disp->SlotLock);
+}
+
+static VOID
+ZumaDispFlipWorker (_In_ PVOID Context)
+{
+  PZUMA_DISP Disp = (PZUMA_DISP)Context;
+  PVOID      WaitObjs[2];
+
+  KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY);
+  WaitObjs[0] = &Disp->FlipEvent;
+  WaitObjs[1] = &Disp->StopEvent;
+
+  for (;;) {
+    NTSTATUS St = KeWaitForMultipleObjects(2, WaitObjs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+    if (St == STATUS_WAIT_1 || Disp->Stopping) {
+      break;
+    }
+    if (St == STATUS_WAIT_0) {
+      LONG    Seq = InterlockedCompareExchange(&Disp->PendingSeq, 0, 0);
+      LONG64  Off = InterlockedCompareExchange64(&Disp->PendingOffset, 0, 0);
+      if (Seq != Disp->FlippedSeq && Off >= 0) {
+        Disp->FlippedSeq = Seq;
+        ZumaDispCopyFrame(Disp, (ULONG64)Off);
+      }
+    }
+  }
+
+  PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+/* ---- VSync Timer ---- */
+
+static BOOLEAN
+ZumaDispVsyncSyncRoutine (_In_ PVOID Context)
+{
+  PZUMA_DISP                 Disp = (PZUMA_DISP)Context;
+  struct _GPU_DEVICE        *Dev = Disp->Dev;
+  DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
+
+  if (!Disp->Enabled || InterlockedCompareExchange(&Disp->VsyncEnabled, 0, 0) == 0) {
+    return FALSE;
+  }
+
+  RtlZeroMemory(&Data, sizeof(Data));
+  Data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+  Data.CrtcVsync.VidPnTargetId = ZUMA_DISP_CHILD_UID;
+  Data.CrtcVsync.PhysicalAddress.QuadPart = InterlockedCompareExchange64(&Disp->ActivePrimaryAddr, 0, 0);
+
+  Dev->Iface.DxgkCbNotifyInterrupt(Dev->DxgkDeviceHandle, &Data);
+  Dev->Iface.DxgkCbQueueDpc(Dev->DxgkDeviceHandle);
+  InterlockedIncrement(&Disp->VsyncCount);
+  return TRUE;
+}
+
+static VOID
+ZumaDispVsyncTimerCallback (_In_ PEX_TIMER Timer, _In_opt_ PVOID Context)
+{
+  PZUMA_DISP          Disp = (PZUMA_DISP)Context;
+  struct _GPU_DEVICE *Dev;
+  BOOLEAN             Ret = FALSE;
+  UNREFERENCED_PARAMETER(Timer);
+
+  if (Disp == NULL || !Disp->Enabled || Disp->Stopping) {
+    return;
+  }
+  if (InterlockedCompareExchange(&Disp->VsyncEnabled, 0, 0) == 0) {
+    return;
+  }
+  Dev = Disp->Dev;
+  if (Dev != NULL && Dev->DxgkDeviceHandle != NULL && Dev->Iface.DxgkCbSynchronizeExecution != NULL) {
+    (VOID)Dev->Iface.DxgkCbSynchronizeExecution(Dev->DxgkDeviceHandle, ZumaDispVsyncSyncRoutine, Disp, 0, &Ret);
+  }
+}
+
+/* ---- Paging Hook (Segment 1 Aperture) ---- */
+
+VOID
+ZumaDispPagingAperture (_Inout_ struct _GPU_DEVICE *Dev,
+                        _In_ const DXGKARG_BUILDPAGINGBUFFER *A,
+                        _In_ BOOLEAN IsMap)
+{
+  PZUMA_DISP Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  ULONG      i;
+
+  if (Disp == NULL || !Disp->Enabled || A == NULL) {
+    return;
+  }
+
+  if (IsMap) {
+    ULONG64 OffsetBytes = (ULONG64)A->MapApertureSegment.OffsetInPages << PAGE_SHIFT;
+    SIZE_T  SizeBytes = (SIZE_T)A->MapApertureSegment.NumberOfPages << PAGE_SHIFT;
+    PMDL    Mdl = A->MapApertureSegment.pMdl;
+    ULONG   MdlOffPages = (ULONG)A->MapApertureSegment.MdlOffset;
+    PVOID   BaseVa = NULL;
+    PVOID   SlotVa = NULL;
+    LONG    FreeIdx = -1;
+
+    if (Mdl != NULL) {
+      BaseVa = MmGetSystemAddressForMdlSafe(Mdl, NormalPagePriority | MdlMappingNoExecute);
+      if (BaseVa != NULL) {
+        SlotVa = (PUCHAR)BaseVa + ((SIZE_T)MdlOffPages << PAGE_SHIFT);
+      }
+    }
+
+    ExAcquireFastMutex(&Disp->SlotLock);
+    for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
+      if (Disp->Slots[i].Active && Disp->Slots[i].OffsetBytes == OffsetBytes) {
+        FreeIdx = (LONG)i;
+        break;
+      }
+      if (!Disp->Slots[i].Active && FreeIdx < 0) {
+        FreeIdx = (LONG)i;
+      }
+    }
+    if (FreeIdx >= 0) {
+      Disp->Slots[FreeIdx].OffsetBytes = OffsetBytes;
+      Disp->Slots[FreeIdx].SizeBytes = SizeBytes;
+      Disp->Slots[FreeIdx].Mdl = Mdl;
+      Disp->Slots[FreeIdx].MdlOffsetBytes = MdlOffPages << PAGE_SHIFT;
+      Disp->Slots[FreeIdx].KernelVa = SlotVa;
+      Disp->Slots[FreeIdx].Active = (SlotVa != NULL) ? TRUE : FALSE;
+    }
+    ExReleaseFastMutex(&Disp->SlotLock);
+
+    {
+      LONG N = InterlockedIncrement(&Disp->MapCount);
+      if (N <= 16) {
+        GpuLog('I', "zumadisp: map_aperture #%ld off=0x%llx size=0x%Ix mdl=%p va=%p slot=%ld",
+               N, OffsetBytes, SizeBytes, Mdl, SlotVa, FreeIdx);
+      }
+    }
+  } else {
+    ULONG64 OffsetBytes = (ULONG64)A->UnmapApertureSegment.OffsetInPages << PAGE_SHIFT;
+    ExAcquireFastMutex(&Disp->SlotLock);
+    for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
+      if (Disp->Slots[i].Active && Disp->Slots[i].OffsetBytes == OffsetBytes) {
+        RtlZeroMemory(&Disp->Slots[i], sizeof(Disp->Slots[i]));
+      }
+    }
+    ExReleaseFastMutex(&Disp->SlotLock);
+    InterlockedIncrement(&Disp->UnmapCount);
+  }
+}
+
+VOID
+ZumaDispNotifyPresent (_Inout_ struct _GPU_DEVICE *Dev)
+{
+  PZUMA_DISP Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  if (Disp != NULL && Disp->Enabled && !Disp->Stopping) {
+    KeSetEvent(&Disp->FlipEvent, IO_NO_INCREMENT, FALSE);
+  }
+}
+
+/* ---- Child & Monitor DDIs ---- */
+
+NTSTATUS
+ZumaDispQueryChildRelations (_In_ CONST PVOID MiniportDeviceContext,
+                             _Inout_updates_bytes_(ChildRelationsSize) PDXGK_CHILD_DESCRIPTOR ChildRelations,
+                             _In_ ULONG ChildRelationsSize)
+{
+  ULONG Count;
+  UNREFERENCED_PARAMETER(MiniportDeviceContext);
+
+  if (ChildRelations == NULL || ChildRelationsSize < sizeof(DXGK_CHILD_DESCRIPTOR)) {
+    return STATUS_INVALID_PARAMETER;
+  }
+
+  Count = ChildRelationsSize / (ULONG)sizeof(DXGK_CHILD_DESCRIPTOR);
+  RtlZeroMemory(ChildRelations, ChildRelationsSize);
+
+  ChildRelations[0].ChildDeviceType = TypeVideoOutput;
+  ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_INTERNAL;
+  ChildRelations[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
+  ChildRelations[0].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
+  ChildRelations[0].ChildCapabilities.HpdAwareness = HpdAwarenessAlwaysConnected;
+  ChildRelations[0].AcpiUid = 0;
+  ChildRelations[0].ChildUid = ZUMA_DISP_CHILD_UID;
+
+  if (Count > 1) {
+    ULONG i;
+    for (i = 1; i < Count; i++) {
+      ChildRelations[i].ChildDeviceType = TypeUninitialized;
+    }
+  }
+  return STATUS_SUCCESS;
+}
+
+NTSTATUS
+ZumaDispQueryChildStatus (_In_ CONST PVOID MiniportDeviceContext,
+                          _Inout_ PDXGK_CHILD_STATUS ChildStatus,
+                          _In_ BOOLEAN NonDestructiveOnly)
+{
+  UNREFERENCED_PARAMETER(MiniportDeviceContext);
+  UNREFERENCED_PARAMETER(NonDestructiveOnly);
+
+  if (ChildStatus == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (ChildStatus->ChildUid != ZUMA_DISP_CHILD_UID) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (ChildStatus->Type == StatusConnection) {
+    ChildStatus->HotPlug.Connected = TRUE;
+    return STATUS_SUCCESS;
+  }
+  if (ChildStatus->Type == StatusRotation) {
+    ChildStatus->Rotation.Angle = 0;
+    return STATUS_SUCCESS;
+  }
+  return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS
+ZumaDispQueryDeviceDescriptor (_In_ CONST PVOID MiniportDeviceContext,
+                               _In_ ULONG ChildUid,
+                               _Inout_ PDXGK_DEVICE_DESCRIPTOR DeviceDescriptor)
+{
+  UNREFERENCED_PARAMETER(MiniportDeviceContext);
+  UNREFERENCED_PARAMETER(ChildUid);
+  UNREFERENCED_PARAMETER(DeviceDescriptor);
+  return STATUS_MONITOR_NO_DESCRIPTOR;
+}
+
+NTSTATUS
+ZumaDispControlInterrupt (_In_ CONST HANDLE hAdapter,
+                          _In_ CONST DXGK_INTERRUPT_TYPE InterruptType,
+                          _In_ BOOLEAN EnableInterrupt)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+
+  if (Disp == NULL || !Disp->Enabled) {
+    return STATUS_NOT_IMPLEMENTED;
+  }
+  if (InterruptType != DXGK_INTERRUPT_CRTC_VSYNC) {
+    return STATUS_NOT_IMPLEMENTED;
+  }
+
+  if (EnableInterrupt) {
+    InterlockedExchange(&Disp->VsyncEnabled, 1);
+    if (Disp->VsyncTimer != NULL) {
+      ExSetTimer(Disp->VsyncTimer, ZUMA_DISP_VSYNC_100NS, ZUMA_DISP_VSYNC_MS, NULL);
+    }
+  } else {
+    InterlockedExchange(&Disp->VsyncEnabled, 0);
+    if (Disp->VsyncTimer != NULL) {
+      ExCancelTimer(Disp->VsyncTimer, NULL);
+    }
+  }
+  return STATUS_SUCCESS;
+}
+
+/* ---- VidPN DDIs ---- */
+
+static NTSTATUS
+ZumaDispIsSupportedVidPn (_In_ CONST HANDLE hAdapter, INOUT_PDXGKARG_ISSUPPORTEDVIDPN pIsSupportedVidPn)
+{
+  const DXGK_VIDPN_INTERFACE         *VidPnIf = NULL;
+  D3DKMDT_HVIDPNTOPOLOGY              Topo = NULL;
+  const DXGK_VIDPNTOPOLOGY_INTERFACE *TopoIf = NULL;
+  SIZE_T                              NumPaths = 0;
+  NTSTATUS                            St;
+
+  if (hAdapter == NULL || pIsSupportedVidPn == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  pIsSupportedVidPn->IsVidPnSupported = FALSE;
+
+  if (pIsSupportedVidPn->hDesiredVidPn == NULL) {
+    return STATUS_SUCCESS;
+  }
+  St = ((struct _GPU_DEVICE *)hAdapter)->Iface.DxgkCbQueryVidPnInterface(
+      pIsSupportedVidPn->hDesiredVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &VidPnIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  St = VidPnIf->pfnGetTopology(pIsSupportedVidPn->hDesiredVidPn, &Topo, &TopoIf);
+  if (!NT_SUCCESS(St) || Topo == NULL || TopoIf == NULL) {
+    return St;
+  }
+  St = TopoIf->pfnGetNumPathsFromSource(Topo, ZUMA_DISP_SOURCE_ID, &NumPaths);
+  if (St == STATUS_GRAPHICS_SOURCE_NOT_IN_TOPOLOGY) {
+    pIsSupportedVidPn->IsVidPnSupported = TRUE;
+    return STATUS_SUCCESS;
+  }
+  if (NT_SUCCESS(St) && NumPaths <= 1) {
+    pIsSupportedVidPn->IsVidPnSupported = TRUE;
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispAddSourceMode (_In_ PZUMA_DISP Disp,
+                       _In_ const DXGK_VIDPNSOURCEMODESET_INTERFACE *SrcIf,
+                       _In_ D3DKMDT_HVIDPNSOURCEMODESET SrcSet,
+                       _In_ BOOLEAN Pin)
+{
+  D3DKMDT_VIDPN_SOURCE_MODE *Mode = NULL;
+  NTSTATUS                   St;
+
+  St = SrcIf->pfnCreateNewModeInfo(SrcSet, &Mode);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  Mode->Type = D3DKMDT_RMT_GRAPHICS;
+  Mode->Format.Graphics.PrimSurfSize.cx = (LONG)Disp->Width;
+  Mode->Format.Graphics.PrimSurfSize.cy = (LONG)Disp->Height;
+  Mode->Format.Graphics.VisibleRegionSize.cx = (LONG)Disp->Width;
+  Mode->Format.Graphics.VisibleRegionSize.cy = (LONG)Disp->Height;
+  Mode->Format.Graphics.Stride = Disp->Width * 4u;
+  Mode->Format.Graphics.PixelFormat = D3DDDIFMT_A8R8G8B8;
+  Mode->Format.Graphics.ColorBasis = D3DKMDT_CB_SRGB;
+  Mode->Format.Graphics.PixelValueAccessMode = D3DKMDT_PVAM_DIRECT;
+
+  St = SrcIf->pfnAddMode(SrcSet, Mode);
+  if (!NT_SUCCESS(St)) {
+    SrcIf->pfnReleaseModeInfo(SrcSet, Mode);
+    return St;
+  }
+  if (Pin) {
+    St = SrcIf->pfnPinMode(SrcSet, Mode->Id);
+  }
+  return St;
+}
+
+static NTSTATUS
+ZumaDispAddTargetMode (_In_ PZUMA_DISP Disp,
+                       _In_ const DXGK_VIDPNTARGETMODESET_INTERFACE *TgtIf,
+                       _In_ D3DKMDT_HVIDPNTARGETMODESET TgtSet,
+                       _In_ BOOLEAN Pin)
+{
+  D3DKMDT_VIDPN_TARGET_MODE *Mode = NULL;
+  NTSTATUS                   St;
+
+  St = TgtIf->pfnCreateNewModeInfo(TgtSet, &Mode);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  ZumaDispFillVideoSignal(Disp, &Mode->VideoSignalInfo);
+  Mode->Preference = D3DKMDT_MP_PREFERRED;
+
+  St = TgtIf->pfnAddMode(TgtSet, Mode);
+  if (!NT_SUCCESS(St)) {
+    TgtIf->pfnReleaseModeInfo(TgtSet, Mode);
+    return St;
+  }
+  if (Pin) {
+    St = TgtIf->pfnPinMode(TgtSet, Mode->Id);
+  }
+  return St;
+}
+
+static NTSTATUS
+ZumaDispRecommendFunctionalVidPn (_In_ CONST HANDLE hAdapter,
+                                  _In_ CONST DXGKARG_RECOMMENDFUNCTIONALVIDPN *CONST pArgs)
+{
+  struct _GPU_DEVICE                     *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP                              Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  const DXGK_VIDPN_INTERFACE             *VidPnIf = NULL;
+  D3DKMDT_HVIDPNTOPOLOGY                  Topo = NULL;
+  const DXGK_VIDPNTOPOLOGY_INTERFACE     *TopoIf = NULL;
+  D3DKMDT_VIDPN_PRESENT_PATH             *Path = NULL;
+  D3DKMDT_HVIDPNSOURCEMODESET             SrcSet = NULL;
+  const DXGK_VIDPNSOURCEMODESET_INTERFACE *SrcIf = NULL;
+  D3DKMDT_HVIDPNTARGETMODESET             TgtSet = NULL;
+  const DXGK_VIDPNTARGETMODESET_INTERFACE *TgtIf = NULL;
+  NTSTATUS                                St;
+
+  if (Disp == NULL || pArgs == NULL || pArgs->hRecommendedFunctionalVidPn == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+
+  St = Dev->Iface.DxgkCbQueryVidPnInterface(pArgs->hRecommendedFunctionalVidPn,
+                                             DXGK_VIDPN_INTERFACE_VERSION_V1, &VidPnIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  St = VidPnIf->pfnGetTopology(pArgs->hRecommendedFunctionalVidPn, &Topo, &TopoIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+
+  St = TopoIf->pfnCreateNewPathInfo(Topo, &Path);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  Path->VidPnSourceId = ZUMA_DISP_SOURCE_ID;
+  Path->VidPnTargetId = ZUMA_DISP_CHILD_UID;
+  Path->ImportanceOrdinal = D3DKMDT_VPPI_PRIMARY;
+  Path->ContentTransformation.Scaling = D3DKMDT_VPPS_IDENTITY;
+  Path->ContentTransformation.ScalingSupport.Identity = 1;
+  Path->ContentTransformation.Rotation = D3DKMDT_VPPR_IDENTITY;
+  Path->ContentTransformation.RotationSupport.Identity = 1;
+  Path->ContentTransformation.RotationSupport.Offset0 = 1;
+  Path->VisibleFromActiveTLOffset.cx = 0;
+  Path->VisibleFromActiveTLOffset.cy = 0;
+  Path->VisibleFromActiveBROffset.cx = 0;
+  Path->VisibleFromActiveBROffset.cy = 0;
+  Path->GammaRamp.Type = D3DDDI_GAMMARAMP_DEFAULT;
+  Path->Content = D3DKMDT_VPPC_GRAPHICS;
+  Path->CopyProtection.CopyProtectionType = D3DKMDT_VPPMT_NOPROTECTION;
+
+  St = TopoIf->pfnAddPath(Topo, Path);
+  if (!NT_SUCCESS(St)) {
+    TopoIf->pfnReleasePathInfo(Topo, Path);
+    return St;
+  }
+
+  /* Source mode set */
+  St = VidPnIf->pfnCreateNewSourceModeSet(pArgs->hRecommendedFunctionalVidPn, ZUMA_DISP_SOURCE_ID, &SrcSet, &SrcIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  St = ZumaDispAddSourceMode(Disp, SrcIf, SrcSet, TRUE);
+  if (!NT_SUCCESS(St)) {
+    VidPnIf->pfnReleaseSourceModeSet(pArgs->hRecommendedFunctionalVidPn, SrcSet);
+    return St;
+  }
+  St = VidPnIf->pfnAssignSourceModeSet(pArgs->hRecommendedFunctionalVidPn, ZUMA_DISP_SOURCE_ID, SrcSet);
+  if (!NT_SUCCESS(St)) {
+    VidPnIf->pfnReleaseSourceModeSet(pArgs->hRecommendedFunctionalVidPn, SrcSet);
+    return St;
+  }
+
+  /* Target mode set */
+  St = VidPnIf->pfnCreateNewTargetModeSet(pArgs->hRecommendedFunctionalVidPn, ZUMA_DISP_CHILD_UID, &TgtSet, &TgtIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  St = ZumaDispAddTargetMode(Disp, TgtIf, TgtSet, TRUE);
+  if (!NT_SUCCESS(St)) {
+    VidPnIf->pfnReleaseTargetModeSet(pArgs->hRecommendedFunctionalVidPn, TgtSet);
+    return St;
+  }
+  St = VidPnIf->pfnAssignTargetModeSet(pArgs->hRecommendedFunctionalVidPn, ZUMA_DISP_CHILD_UID, TgtSet);
+  if (!NT_SUCCESS(St)) {
+    VidPnIf->pfnReleaseTargetModeSet(pArgs->hRecommendedFunctionalVidPn, TgtSet);
+    return St;
+  }
+
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispEnumVidPnCofuncModality (_In_ CONST HANDLE hAdapter,
+                                 _In_ CONST DXGKARG_ENUMVIDPNCOFUNCMODALITY *CONST pArgs)
+{
+  struct _GPU_DEVICE                     *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP                              Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  const DXGK_VIDPN_INTERFACE             *VidPnIf = NULL;
+  D3DKMDT_HVIDPNTOPOLOGY                  Topo = NULL;
+  const DXGK_VIDPNTOPOLOGY_INTERFACE     *TopoIf = NULL;
+  CONST D3DKMDT_VIDPN_PRESENT_PATH       *Path = NULL;
+  CONST D3DKMDT_VIDPN_PRESENT_PATH       *NextPath = NULL;
+  NTSTATUS                                St;
+
+  if (Disp == NULL || pArgs == NULL || pArgs->hConstrainingVidPn == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+
+  St = Dev->Iface.DxgkCbQueryVidPnInterface(pArgs->hConstrainingVidPn,
+                                             DXGK_VIDPN_INTERFACE_VERSION_V1, &VidPnIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  St = VidPnIf->pfnGetTopology(pArgs->hConstrainingVidPn, &Topo, &TopoIf);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+
+  St = TopoIf->pfnAcquireFirstPathInfo(Topo, &Path);
+  while (NT_SUCCESS(St) && Path != NULL) {
+    BOOLEAN UpdatePath = FALSE;
+    D3DKMDT_VIDPN_PRESENT_PATH ModPath = *Path;
+
+    if (pArgs->EnumPivotType != D3DKMDT_EPT_VIDPNSOURCE ||
+        pArgs->EnumPivot.VidPnSourceId != Path->VidPnSourceId) {
+      D3DKMDT_HVIDPNSOURCEMODESET SrcSet = NULL;
+      const DXGK_VIDPNSOURCEMODESET_INTERFACE *SrcIf = NULL;
+      if (NT_SUCCESS(VidPnIf->pfnAcquireSourceModeSet(pArgs->hConstrainingVidPn, Path->VidPnSourceId, &SrcSet, &SrcIf))) {
+        CONST D3DKMDT_VIDPN_SOURCE_MODE *Pinned = NULL;
+        if (!NT_SUCCESS(SrcIf->pfnAcquirePinnedModeInfo(SrcSet, &Pinned)) || Pinned == NULL) {
+          D3DKMDT_HVIDPNSOURCEMODESET NewSet = NULL;
+          const DXGK_VIDPNSOURCEMODESET_INTERFACE *NewIf = NULL;
+          VidPnIf->pfnReleaseSourceModeSet(pArgs->hConstrainingVidPn, SrcSet);
+          if (NT_SUCCESS(VidPnIf->pfnCreateNewSourceModeSet(pArgs->hConstrainingVidPn, Path->VidPnSourceId, &NewSet, &NewIf))) {
+            if (NT_SUCCESS(ZumaDispAddSourceMode(Disp, NewIf, NewSet, FALSE))) {
+              VidPnIf->pfnAssignSourceModeSet(pArgs->hConstrainingVidPn, Path->VidPnSourceId, NewSet);
+            } else {
+              VidPnIf->pfnReleaseSourceModeSet(pArgs->hConstrainingVidPn, NewSet);
+            }
+          }
+        } else {
+          SrcIf->pfnReleaseModeInfo(SrcSet, Pinned);
+          VidPnIf->pfnReleaseSourceModeSet(pArgs->hConstrainingVidPn, SrcSet);
+        }
+      }
+    }
+
+    if (pArgs->EnumPivotType != D3DKMDT_EPT_VIDPNTARGET ||
+        pArgs->EnumPivot.VidPnTargetId != Path->VidPnTargetId) {
+      D3DKMDT_HVIDPNTARGETMODESET TgtSet = NULL;
+      const DXGK_VIDPNTARGETMODESET_INTERFACE *TgtIf = NULL;
+      if (NT_SUCCESS(VidPnIf->pfnAcquireTargetModeSet(pArgs->hConstrainingVidPn, Path->VidPnTargetId, &TgtSet, &TgtIf))) {
+        CONST D3DKMDT_VIDPN_TARGET_MODE *Pinned = NULL;
+        if (!NT_SUCCESS(TgtIf->pfnAcquirePinnedModeInfo(TgtSet, &Pinned)) || Pinned == NULL) {
+          D3DKMDT_HVIDPNTARGETMODESET NewSet = NULL;
+          const DXGK_VIDPNTARGETMODESET_INTERFACE *NewIf = NULL;
+          VidPnIf->pfnReleaseTargetModeSet(pArgs->hConstrainingVidPn, TgtSet);
+          if (NT_SUCCESS(VidPnIf->pfnCreateNewTargetModeSet(pArgs->hConstrainingVidPn, Path->VidPnTargetId, &NewSet, &NewIf))) {
+            if (NT_SUCCESS(ZumaDispAddTargetMode(Disp, NewIf, NewSet, FALSE))) {
+              VidPnIf->pfnAssignTargetModeSet(pArgs->hConstrainingVidPn, Path->VidPnTargetId, NewSet);
+            } else {
+              VidPnIf->pfnReleaseTargetModeSet(pArgs->hConstrainingVidPn, NewSet);
+            }
+          }
+        } else {
+          TgtIf->pfnReleaseModeInfo(TgtSet, Pinned);
+          VidPnIf->pfnReleaseTargetModeSet(pArgs->hConstrainingVidPn, TgtSet);
+        }
+      }
+    }
+
+    if (pArgs->EnumPivotType != D3DKMDT_EPT_SCALING &&
+        Path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED) {
+      RtlZeroMemory(&ModPath.ContentTransformation.ScalingSupport, sizeof(ModPath.ContentTransformation.ScalingSupport));
+      ModPath.ContentTransformation.ScalingSupport.Identity = 1;
+      UpdatePath = TRUE;
+    }
+    if (pArgs->EnumPivotType != D3DKMDT_EPT_ROTATION &&
+        Path->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED) {
+      RtlZeroMemory(&ModPath.ContentTransformation.RotationSupport, sizeof(ModPath.ContentTransformation.RotationSupport));
+      ModPath.ContentTransformation.RotationSupport.Identity = 1;
+      ModPath.ContentTransformation.RotationSupport.Offset0 = 1;
+      UpdatePath = TRUE;
+    }
+    if (UpdatePath) {
+      (VOID)TopoIf->pfnUpdatePathSupportInfo(Topo, &ModPath);
+    }
+
+    NextPath = NULL;
+    St = TopoIf->pfnAcquireNextPathInfo(Topo, Path, &NextPath);
+    TopoIf->pfnReleasePathInfo(Topo, Path);
+    Path = (St == STATUS_SUCCESS) ? NextPath : NULL;
+  }
+
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispRecommendMonitorModes (_In_ CONST HANDLE hAdapter,
+                               _In_ CONST DXGKARG_RECOMMENDMONITORMODES *CONST pArgs)
+{
+  struct _GPU_DEVICE                  *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP                           Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  D3DKMDT_MONITOR_SOURCE_MODE         *Mode = NULL;
+  NTSTATUS                             St;
+
+  if (Disp == NULL || pArgs == NULL || pArgs->pMonitorSourceModeSetInterface == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+
+  St = pArgs->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(pArgs->hMonitorSourceModeSet, &Mode);
+  if (!NT_SUCCESS(St)) {
+    return St;
+  }
+  ZumaDispFillVideoSignal(Disp, &Mode->VideoSignalInfo);
+  Mode->Origin = D3DKMDT_MCO_DRIVER;
+  Mode->Preference = D3DKMDT_MP_PREFERRED;
+  Mode->ColorBasis = D3DKMDT_CB_SRGB;
+  Mode->ColorCoeffDynamicRanges.FirstChannel = 8;
+  Mode->ColorCoeffDynamicRanges.SecondChannel = 8;
+  Mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
+  Mode->ColorCoeffDynamicRanges.FourthChannel = 8;
+
+  St = pArgs->pMonitorSourceModeSetInterface->pfnAddMode(pArgs->hMonitorSourceModeSet, Mode);
+  if (!NT_SUCCESS(St)) {
+    pArgs->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(pArgs->hMonitorSourceModeSet, Mode);
+  }
+  return St;
+}
+
+static NTSTATUS
+ZumaDispCommitVidPn (_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_COMMITVIDPN *CONST pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  UNREFERENCED_PARAMETER(pArgs);
+
+  if (Disp == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  Disp->Visible = TRUE;
+  GpuLog('I', "zumadisp: CommitVidPn accepted (%ux%u@%uHz)", Disp->Width, Disp->Height, ZUMA_DISP_REFRESH_HZ);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispSetVidPnSourceVisibility (_In_ CONST HANDLE hAdapter,
+                                  _In_ CONST DXGKARG_SETVIDPNSOURCEVISIBILITY *pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+
+  if (Disp != NULL && pArgs != NULL) {
+    Disp->Visible = pArgs->Visible ? TRUE : FALSE;
+    if (Disp->Visible) {
+      KeSetEvent(&Disp->FlipEvent, IO_NO_INCREMENT, FALSE);
+    }
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispUpdateActiveVidPnPresentPath (_In_ CONST HANDLE hAdapter,
+                                      _In_ CONST DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH *CONST pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispQueryVidPnHWCapability (_In_ CONST HANDLE hAdapter,
+                                _Inout_ DXGKARG_QUERYVIDPNHWCAPABILITY *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  if (pArgs != NULL) {
+    pArgs->VidPnHWCaps.DriverRotation = 0;
+    pArgs->VidPnHWCaps.DriverScaling = 0;
+    pArgs->VidPnHWCaps.DriverCloning = 0;
+    pArgs->VidPnHWCaps.DriverColorConvert = 0;
+    pArgs->VidPnHWCaps.DriverLinkedAdapaterOutput = 0;
+    pArgs->VidPnHWCaps.DriverRemoteDisplay = 0;
+  }
+  return STATUS_SUCCESS;
+}
+
+/* ---- Flip & ScanLine DDIs (DIRQL-safe!) ---- */
+
+static NTSTATUS
+ZumaDispQueueFlip (_In_ PZUMA_DISP Disp, _In_ LONGLONG Addr)
+{
+  if (Disp == NULL || !Disp->Enabled) {
+    return STATUS_SUCCESS;
+  }
+  InterlockedExchange64(&Disp->PendingOffset, Addr);
+  InterlockedExchange64(&Disp->ActivePrimaryAddr, Addr);
+  InterlockedIncrement(&Disp->PendingSeq);
+  InterlockedIncrement(&Disp->FlipCount);
+  KeInsertQueueDpc(&Disp->FlipDpc, NULL, NULL);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispSetVidPnSourceAddress (_In_ CONST HANDLE hAdapter,
+                               _In_ CONST DXGKARG_SETVIDPNSOURCEADDRESS *pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  if (Dev == NULL || Dev->ZumaDisp == NULL || pArgs == NULL) {
+    return STATUS_SUCCESS;
+  }
+  return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->PrimaryAddress.QuadPart);
+}
+
+static NTSTATUS
+ZumaDispSetVidPnSourceAddressWithMpo (_In_ CONST HANDLE hAdapter,
+                                      _In_ CONST DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY *pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  if (Dev == NULL || Dev->ZumaDisp == NULL || pArgs == NULL) {
+    return STATUS_SUCCESS;
+  }
+  if (pArgs->PlaneCount > 0 && pArgs->pPlanes != NULL && pArgs->pPlanes[0].Enabled) {
+    return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->pPlanes[0].AllocationAddress.QuadPart);
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispSetVidPnSourceAddressWithMpo3 (_In_ CONST HANDLE hAdapter,
+                                       IN_OUT_PDXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  if (Dev == NULL || Dev->ZumaDisp == NULL || pArgs == NULL) {
+    return STATUS_SUCCESS;
+  }
+  if (pArgs->PlaneCount > 0 && pArgs->ppPlanes != NULL && pArgs->ppPlanes[0] != NULL &&
+      pArgs->ppPlanes[0]->InputFlags.Enabled &&
+      pArgs->ppPlanes[0]->ContextCount > 0 &&
+      pArgs->ppPlanes[0]->ppContextData != NULL &&
+      pArgs->ppPlanes[0]->ppContextData[0] != NULL) {
+    return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->ppPlanes[0]->ppContextData[0]->SegmentAddress.QuadPart);
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispGetScanLine (_In_ CONST HANDLE hAdapter, INOUT_PDXGKARG_GETSCANLINE pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+
+  if (Disp == NULL || pArgs == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (Disp->QpcFreq.QuadPart > 0) {
+    LARGE_INTEGER Now = KeQueryPerformanceCounter(NULL);
+    LONGLONG      Elapsed = Now.QuadPart - Disp->StartQpc.QuadPart;
+    LONGLONG      VTotal = (LONGLONG)Disp->Height + 20;
+    LONGLONG      FrameTicks = Disp->QpcFreq.QuadPart / ZUMA_DISP_REFRESH_HZ;
+    if (FrameTicks > 0 && Elapsed >= 0) {
+      LONGLONG InFrame = Elapsed % FrameTicks;
+      UINT     Line = (UINT)((InFrame * VTotal) / FrameTicks);
+      pArgs->InVerticalBlank = (Line >= Disp->Height) ? TRUE : FALSE;
+      pArgs->ScanLine = (Line < Disp->Height) ? Line : 0;
+      return STATUS_SUCCESS;
+    }
+  }
+  pArgs->InVerticalBlank = FALSE;
+  pArgs->ScanLine = 0;
+  return STATUS_SUCCESS;
+}
+
+/* ---- Cursor, MPO, Misc Display DDIs ---- */
+
+static NTSTATUS
+ZumaDispSetPointerPosition (_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETPOINTERPOSITION *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS
+ZumaDispSetPointerShape (_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETPOINTERSHAPE *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_NOT_SUPPORTED;
+}
+
+static NTSTATUS
+ZumaDispGetMultiPlaneOverlayCaps (_In_ CONST HANDLE hAdapter,
+                                  _Inout_ DXGKARG_GETMULTIPLANEOVERLAYCAPS *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  if (pArgs != NULL) {
+    RtlZeroMemory(&pArgs->OverlayCaps, sizeof(pArgs->OverlayCaps));
+    pArgs->MaxPlanes = 1;
+    pArgs->MaxRGBPlanes = 1;
+    pArgs->MaxYUVPlanes = 0;
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispCheckMultiPlaneOverlaySupport3 (_In_ CONST HANDLE hAdapter,
+                                        _Inout_ DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  if (pArgs == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  pArgs->Supported = (pArgs->PlaneCount <= 1) ? TRUE : FALSE;
+  pArgs->ReturnInfo.Value = 0;
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispUpdateMonitorLinkInfo (_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_UPDATEMONITORLINKINFO *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispControlModeBehavior (_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_CONTROLMODEBEHAVIOR *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  if (pArgs != NULL) {
+    pArgs->NotSatisfied.Value = 0;
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispSetTargetContentType (_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETTARGETCONTENTTYPE *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispSetTargetGamma (_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_SETTARGETGAMMA *pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispGetChildContainerId (_In_ CONST PVOID MiniportDeviceContext,
+                             _In_ ULONG ChildUid,
+                             _Inout_ PDXGK_CHILD_CONTAINER_ID ContainerId)
+{
+  UNREFERENCED_PARAMETER(MiniportDeviceContext);
+  UNREFERENCED_PARAMETER(ChildUid);
+  UNREFERENCED_PARAMETER(ContainerId);
+  return STATUS_NOT_IMPLEMENTED;
+}
+
+static NTSTATUS
+ZumaDispSetTimingsFromVidPn (_In_ CONST HANDLE hAdapter, IN_OUT_PDXGKARG_SETTIMINGSFROMVIDPN pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  UINT                i;
+
+  if (Disp == NULL || pArgs == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (pArgs->pResultsFlags != NULL) {
+    RtlZeroMemory(pArgs->pResultsFlags, sizeof(*pArgs->pResultsFlags));
+  }
+  for (i = 0; i < pArgs->PathCount && pArgs->pSetTimingPathInfo != NULL; i++) {
+    pArgs->pSetTimingPathInfo[i].OutputFlags = 0;
+    pArgs->pSetTimingPathInfo[i].DiagnosticInfo = 0;
+  }
+  Disp->Visible = TRUE;
+  GpuLog('I', "zumadisp: SetTimingsFromVidPn accepted (%u path(s), %ux%u@%uHz)",
+         pArgs->PathCount, Disp->Width, Disp->Height, ZUMA_DISP_REFRESH_HZ);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispQueryConnectionChange (_In_ CONST HANDLE hAdapter, IN_PDXGKARG_QUERYCONNECTIONCHANGE pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  if (pArgs != NULL) {
+    RtlZeroMemory(&pArgs->ConnectionChange, sizeof(pArgs->ConnectionChange));
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispDisplayDetectControl (_In_ CONST HANDLE hAdapter, IN_CONST_PDXGKARG_DISPLAYDETECTCONTROL pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_SUCCESS;
+}
+
+/* ---- SystemDisplay & PostDisplay Ownership ---- */
+
+static NTSTATUS
+ZumaDispSystemDisplayEnable (_In_ PVOID MiniportDeviceContext,
+                             _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+                             _In_ PDXGKARG_SYSTEM_DISPLAY_ENABLE_FLAGS Flags,
+                             _Out_ UINT *Width,
+                             _Out_ UINT *Height,
+                             _Out_ D3DDDIFORMAT *ColorFormat)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)MiniportDeviceContext;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  UNREFERENCED_PARAMETER(TargetId);
+  UNREFERENCED_PARAMETER(Flags);
+
+  if (Disp == NULL || Disp->FbVa == NULL) {
+    return STATUS_UNSUCCESSFUL;
+  }
+  if (Width != NULL) { *Width = Disp->Width; }
+  if (Height != NULL) { *Height = Disp->Height; }
+  if (ColorFormat != NULL) { *ColorFormat = D3DDDIFMT_A8R8G8B8; }
+  return STATUS_SUCCESS;
+}
+
+static VOID
+ZumaDispSystemDisplayWrite (_In_ PVOID MiniportDeviceContext,
+                            _In_ PVOID Source,
+                            _In_ UINT SourceWidth,
+                            _In_ UINT SourceHeight,
+                            _In_ UINT SourceStride,
+                            _In_ UINT PositionX,
+                            _In_ UINT PositionY)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)MiniportDeviceContext;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  UINT                y, CopyW;
+
+  if (Disp == NULL || Disp->FbVa == NULL || Source == NULL) {
+    return;
+  }
+  if (PositionX >= Disp->Width || PositionY >= Disp->Height) {
+    return;
+  }
+  CopyW = min(SourceWidth, Disp->Width - PositionX) * 4u;
+  for (y = 0; y < SourceHeight && (PositionY + y) < Disp->Height; y++) {
+    PUCHAR Dst = (PUCHAR)Disp->FbVa + (SIZE_T)(PositionY + y) * Disp->Pitch + (SIZE_T)PositionX * 4u;
+    PUCHAR Src = (PUCHAR)Source + (SIZE_T)y * SourceStride;
+    RtlCopyMemory(Dst, Src, CopyW);
+  }
+}
+
+static NTSTATUS
+ZumaDispStopDeviceAndReleasePostDisplayOwnership (_In_ PVOID MiniportDeviceContext,
+                                                  _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
+                                                  _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)MiniportDeviceContext;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  UNREFERENCED_PARAMETER(TargetId);
+
+  if (Disp != NULL && DisplayInfo != NULL) {
+    *DisplayInfo = Disp->PostInfo;
+  }
+  if (Dev != NULL) {
+    ZumaDispStop(Dev);
+  }
+  return STATUS_SUCCESS;
+}
+
+/* ---- Hook table ---- */
+
+VOID
+ZumaDispHookDdi (_Inout_ PDRIVER_INITIALIZATION_DATA Init)
+{
+  Init->DxgkDdiIsSupportedVidPn = ZumaDispIsSupportedVidPn;
+  Init->DxgkDdiEnumVidPnCofuncModality = ZumaDispEnumVidPnCofuncModality;
+  Init->DxgkDdiRecommendFunctionalVidPn = ZumaDispRecommendFunctionalVidPn;
+  Init->DxgkDdiSetVidPnSourceVisibility = ZumaDispSetVidPnSourceVisibility;
+  Init->DxgkDdiCommitVidPn = ZumaDispCommitVidPn;
+  Init->DxgkDdiUpdateActiveVidPnPresentPath = ZumaDispUpdateActiveVidPnPresentPath;
+  Init->DxgkDdiQueryVidPnHWCapability = ZumaDispQueryVidPnHWCapability;
+  Init->DxgkDdiRecommendMonitorModes = ZumaDispRecommendMonitorModes;
+  Init->DxgkDdiSetVidPnSourceAddress = ZumaDispSetVidPnSourceAddress;
+  Init->DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay = ZumaDispSetVidPnSourceAddressWithMpo;
+  Init->DxgkDdiSetVidPnSourceAddressWithMultiPlaneOverlay3 = ZumaDispSetVidPnSourceAddressWithMpo3;
+  Init->DxgkDdiGetScanLine = ZumaDispGetScanLine;
+  Init->DxgkDdiSetPointerPosition = ZumaDispSetPointerPosition;
+  Init->DxgkDdiSetPointerShape = ZumaDispSetPointerShape;
+  Init->DxgkDdiSystemDisplayEnable = ZumaDispSystemDisplayEnable;
+  Init->DxgkDdiSystemDisplayWrite = ZumaDispSystemDisplayWrite;
+  Init->DxgkDdiStopDeviceAndReleasePostDisplayOwnership = ZumaDispStopDeviceAndReleasePostDisplayOwnership;
+  Init->DxgkDdiGetChildContainerId = ZumaDispGetChildContainerId;
+  Init->DxgkDdiUpdateMonitorLinkInfo = ZumaDispUpdateMonitorLinkInfo;
+  Init->DxgkDdiControlModeBehavior = ZumaDispControlModeBehavior;
+  Init->DxgkDdiSetTargetContentType = ZumaDispSetTargetContentType;
+  Init->DxgkDdiSetTargetGamma = ZumaDispSetTargetGamma;
+  Init->DxgkDdiGetMultiPlaneOverlayCaps = ZumaDispGetMultiPlaneOverlayCaps;
+  Init->DxgkDdiCheckMultiPlaneOverlaySupport3 = ZumaDispCheckMultiPlaneOverlaySupport3;
+  Init->DxgkDdiSetTimingsFromVidPn = ZumaDispSetTimingsFromVidPn;
+  Init->DxgkDdiQueryConnectionChange = ZumaDispQueryConnectionChange;
+  Init->DxgkDdiDisplayDetectControl = ZumaDispDisplayDetectControl;
+  GpuLog('I', "zumadisp: Display DDIs hooked (ZumaDisplay=1)");
+}
+
+/* ---- Start / Stop ---- */
+
+NTSTATUS
+ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
+               _Out_ PULONG NumberOfVideoPresentSources,
+               _Out_ PULONG NumberOfChildren)
+{
+  PZUMA_DISP        Disp;
+  OBJECT_ATTRIBUTES Oa;
+  NTSTATUS          St;
+
+  if (Dev == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+
+  Disp = (PZUMA_DISP)ExAllocatePoolZero(NonPagedPoolNx, sizeof(ZUMA_DISP), ZUMA_DISP_TAG);
+  if (Disp == NULL) {
+    return STATUS_INSUFFICIENT_RESOURCES;
+  }
+
+  Disp->Dev = Dev;
+  Disp->Visible = TRUE;
+  Disp->PendingOffset = -1LL;
+  ExInitializeFastMutex(&Disp->SlotLock);
+  KeInitializeEvent(&Disp->FlipEvent, SynchronizationEvent, FALSE);
+  KeInitializeEvent(&Disp->StopEvent, NotificationEvent, FALSE);
+  KeInitializeDpc(&Disp->FlipDpc, ZumaDispFlipDpc, Disp);
+  Disp->StartQpc = KeQueryPerformanceCounter(&Disp->QpcFreq);
+
+  /* Acquire POST display ownership from UEFI GOP / BasicDisplay */
+  if (Dev->Iface.DxgkCbAcquirePostDisplayOwnership != NULL && Dev->DxgkDeviceHandle != NULL) {
+    St = Dev->Iface.DxgkCbAcquirePostDisplayOwnership(Dev->DxgkDeviceHandle, &Disp->PostInfo);
+    GpuLog('I', "zumadisp: AcquirePostDisplayOwnership -> 0x%08x pa=0x%llx %ux%u pitch=%u fmt=%u",
+           St, (ULONGLONG)Disp->PostInfo.PhysicAddress.QuadPart,
+           Disp->PostInfo.Width, Disp->PostInfo.Height, Disp->PostInfo.Pitch, (ULONG)Disp->PostInfo.ColorFormat);
+  }
+
+  if (Disp->PostInfo.PhysicAddress.QuadPart == 0 || Disp->PostInfo.Width == 0 || Disp->PostInfo.Height == 0) {
+    Disp->PostInfo.Width = ZUMA_DISP_FALLBACK_W;
+    Disp->PostInfo.Height = ZUMA_DISP_FALLBACK_H;
+    Disp->PostInfo.Pitch = ZUMA_DISP_FALLBACK_PITCH;
+    Disp->PostInfo.ColorFormat = D3DDDIFMT_A8R8G8B8;
+    Disp->PostInfo.PhysicAddress.QuadPart = (LONGLONG)ZUMA_DISP_FALLBACK_PA;
+    Disp->PostInfo.TargetId = ZUMA_DISP_CHILD_UID;
+    Disp->PostInfo.AcpiId = 0;
+    GpuLog('W', "zumadisp: using fallback GOP params pa=0x%llx %ux%u pitch=%u",
+           ZUMA_DISP_FALLBACK_PA, Disp->PostInfo.Width, Disp->PostInfo.Height, Disp->PostInfo.Pitch);
+  }
+
+  Disp->Width = Disp->PostInfo.Width;
+  Disp->Height = Disp->PostInfo.Height;
+  Disp->Pitch = (Disp->PostInfo.Pitch != 0) ? Disp->PostInfo.Pitch : (Disp->Width * 4u);
+  Disp->FbPhys = Disp->PostInfo.PhysicAddress;
+  Disp->FbSize = (SIZE_T)Disp->Pitch * (SIZE_T)Disp->Height;
+
+  Disp->FbVa = MmMapIoSpaceEx(Disp->FbPhys, Disp->FbSize, PAGE_READWRITE | PAGE_WRITECOMBINE);
+  if (Disp->FbVa == NULL) {
+    Disp->FbVa = MmMapIoSpace(Disp->FbPhys, Disp->FbSize, MmWriteCombined);
+  }
+  if (Disp->FbVa == NULL) {
+    GpuLog('E', "zumadisp: MmMapIoSpace(WC) failed for pa=0x%llx size=0x%Ix",
+           (ULONGLONG)Disp->FbPhys.QuadPart, Disp->FbSize);
+    ExFreePoolWithTag(Disp, ZUMA_DISP_TAG);
+    return STATUS_INSUFFICIENT_RESOURCES;
+  }
+
+  Disp->VsyncTimer = ExAllocateTimer(ZumaDispVsyncTimerCallback, Disp, EX_TIMER_HIGH_RESOLUTION);
+  if (Disp->VsyncTimer == NULL) {
+    GpuLog('W', "zumadisp: ExAllocateTimer(HIGH_RES) failed, trying normal timer");
+    Disp->VsyncTimer = ExAllocateTimer(ZumaDispVsyncTimerCallback, Disp, 0);
+  }
+
+  InitializeObjectAttributes(&Oa, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+  St = PsCreateSystemThread(&Disp->FlipThreadHandle, THREAD_ALL_ACCESS, &Oa, NULL, NULL, ZumaDispFlipWorker, Disp);
+  if (NT_SUCCESS(St)) {
+    (VOID)ObReferenceObjectByHandle(Disp->FlipThreadHandle, THREAD_ALL_ACCESS, *PsThreadType,
+                                    KernelMode, (PVOID *)&Disp->FlipThread, NULL);
+    ZwClose(Disp->FlipThreadHandle);
+    Disp->FlipThreadHandle = NULL;
+  } else {
+    GpuLog('E', "zumadisp: PsCreateSystemThread failed -> 0x%08x", St);
+    if (Disp->VsyncTimer != NULL) {
+      ExDeleteTimer(Disp->VsyncTimer, TRUE, TRUE, NULL);
+    }
+    MmUnmapIoSpace(Disp->FbVa, Disp->FbSize);
+    ExFreePoolWithTag(Disp, ZUMA_DISP_TAG);
+    return St;
+  }
+
+  Disp->Enabled = TRUE;
+  Dev->ZumaDisp = Disp;
+  *NumberOfVideoPresentSources = 1;
+  *NumberOfChildren = 1;
+  GpuLog('I', "zumadisp: started OK pa=0x%llx va=%p %ux%u pitch=%u fbsize=0x%Ix",
+         (ULONGLONG)Disp->FbPhys.QuadPart, Disp->FbVa, Disp->Width, Disp->Height, Disp->Pitch, Disp->FbSize);
+  return STATUS_SUCCESS;
+}
+
+VOID
+ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
+{
+  PZUMA_DISP Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+
+  if (Disp == NULL) {
+    return;
+  }
+  Disp->Stopping = TRUE;
+  Disp->Enabled = FALSE;
+  InterlockedExchange(&Disp->VsyncEnabled, 0);
+
+  if (Disp->VsyncTimer != NULL) {
+    ExDeleteTimer(Disp->VsyncTimer, TRUE, TRUE, NULL);
+    Disp->VsyncTimer = NULL;
+  }
+
+  KeSetEvent(&Disp->StopEvent, IO_NO_INCREMENT, FALSE);
+  if (Disp->FlipThread != NULL) {
+    KeWaitForSingleObject(Disp->FlipThread, Executive, KernelMode, FALSE, NULL);
+    ObDereferenceObject(Disp->FlipThread);
+    Disp->FlipThread = NULL;
+  }
+
+  if (Disp->FbVa != NULL) {
+    MmUnmapIoSpace(Disp->FbVa, Disp->FbSize);
+    Disp->FbVa = NULL;
+  }
+
+  GpuLog('I', "zumadisp: stopped (flips=%ld copies=%ld misses=%ld vsync=%ld maps=%ld unmaps=%ld)",
+         Disp->FlipCount, Disp->CopyCount, Disp->CopyMissCount, Disp->VsyncCount, Disp->MapCount, Disp->UnmapCount);
+  Dev->ZumaDisp = NULL;
+  ExFreePoolWithTag(Disp, ZUMA_DISP_TAG);
+}
+
+#endif /* ZUMA_MALI_G715 */
