@@ -811,41 +811,63 @@ static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI
   KeStallExecutionProcessor(10);
 
   SpiFlushFifo(Ext);
-  Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK);
-  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
-  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
-  Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG,
+       S3C_MODE_TRAILCNT | ((In->cs_mode == 3u) ? 0u : S3C_MODE_LOOPBACK));
+
+  if (In->cs_mode == 4u || In->cs_mode == 6u) {
+    Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+  } else {
+    Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+    Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+    Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+  }
   Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Eu);
   Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0u);
 
-  if (In->cs_mode == 1u) {
-    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+  if (In->cs_mode == 1u || In->cs_mode == 3u || In->cs_mode == 5u) {
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
   }
 
   for (i = 0; i < 4u; i++) {
     Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
   }
 
-  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
-
-  if (In->cs_mode == 0u) {
-    Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
-  } else if (In->cs_mode == 2u) {
-    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+  if (In->cs_mode == 5u) {
+    Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_HS_EN | S3C_CH_TX_ON | S3C_CH_RX_ON);
+  } else if (In->cs_mode == 6u) {
+    Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON);
+  } else {
+    Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
   }
 
-  for (i = 0; i < 4u; i++) {
+  if (In->cs_mode == 0u || In->cs_mode == 4u || In->cs_mode == 6u) {
+    Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
+  } else if (In->cs_mode == 2u) {
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+  }
+
+  if (In->cs_mode == 6u) {
     St = 0u;
     for (Spin = 0; Spin < 5000u; Spin++) {
       St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
-      if (S3C_RX_FIFO_LVL(St) > 0u) break;
+      if (S3C_TX_FIFO_LVL(St) == 0u) break;
       KeStallExecutionProcessor(1);
     }
-    if (S3C_RX_FIFO_LVL(St) == 0u) {
-      TimedOut = TRUE;
-      break;
+    TimedOut = (S3C_TX_FIFO_LVL(St) != 0u);
+  } else {
+    for (i = 0; i < 4u; i++) {
+      St = 0u;
+      for (Spin = 0; Spin < 5000u; Spin++) {
+        St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+        if (S3C_RX_FIFO_LVL(St) > 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      if (S3C_RX_FIFO_LVL(St) == 0u) {
+        TimedOut = TRUE;
+        break;
+      }
+      LbRx[i] = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
     }
-    LbRx[i] = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
   }
 
   Out->lb_status = St;
@@ -865,6 +887,8 @@ static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI
 
   if (TimedOut) {
     Out->loopback_ok = 0u;
+  } else if (In->cs_mode == 6u) {
+    Out->loopback_ok = 1u;
   } else {
     Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
                        ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
