@@ -86,6 +86,7 @@ CountHandles (
   return Count;
 }
 
+#ifdef ZUMA_DEBUG_LOGS
 /**
   Print the partition table of the largest non-logical block device.
 
@@ -318,6 +319,7 @@ PrintStatus (
   ZumaLogMark (0x57, 0xCAFE0002);
   PrintPartitionTable ();
 }
+#endif
 
 EFI_HANDLE
 EFIAPI
@@ -346,7 +348,11 @@ DeviceBootManagerAfterConsole (
   )
 {
   BmBar (1, 0xFF0080FFU); // BLUE: AfterConsole
+#ifdef ZUMA_DEBUG_LOGS
   PrintStatus (L"after console");
+#else
+  EfiBootManagerConnectAll ();
+#endif
   if (mOrigExitBootServices == NULL) {
     mOrigExitBootServices = gBS->ExitBootServices;
     gBS->ExitBootServices = HookExitBootServices;
@@ -384,6 +390,7 @@ DeviceBootManagerPriorityBoot (
 
 STATIC volatile UINTN  mTimerTicks = 0;
 
+#ifdef ZUMA_DEBUG_LOGS
 STATIC
 BOOLEAN
 BmI2cWait (
@@ -563,6 +570,7 @@ DumpXhciState (
     Print (L"       GetPort0: %r PS=0x%04x PCS=0x%04x\n", St, Ps.PortStatus, Ps.PortChangeStatus);
   }
 }
+#endif
 
 STATIC EFI_EXIT_BOOT_SERVICES  mOrigExitBootServices = NULL;
 STATIC EFI_GET_VARIABLE        mOrigGetVariable      = NULL;
@@ -2270,8 +2278,10 @@ TryBootWindowsFromFs (
       Root->Close (Root);
 
       BmBar (3, 0xFF00FF00U); // GREEN: found BOOTAA64.EFI
+#ifdef ZUMA_DEBUG_LOGS
       Print (L"    [WIN11] Found \\EFI\\BOOT\\BOOTAA64.EFI on FS[%d]! Loading...\n", i);
       gBS->Stall (2000000);
+#endif
       FilePath    = FileDevicePath (Handles[i], L"\\EFI\\BOOT\\BOOTAA64.EFI");
       ImageHandle = NULL;
       Status      = gBS->LoadImage (FALSE, gImageHandle, FilePath, NULL, 0, &ImageHandle);
@@ -2280,7 +2290,9 @@ TryBootWindowsFromFs (
       }
       if (EFI_ERROR (Status)) {
         BmBar (4, 0xFFFF0000U); // RED: LoadImage failed
+#ifdef ZUMA_DEBUG_LOGS
         Print (L"    [WIN11] LoadImage failed: %r\n", Status);
+#endif
         continue;
       }
 
@@ -2292,7 +2304,9 @@ TryBootWindowsFromFs (
         if (!EFI_ERROR (gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Li)) && (Li != NULL)) {
           mBootAa64Base = (UINTN)Li->ImageBase;
           mBootAa64Size = (UINTN)Li->ImageSize;
+#ifdef ZUMA_DEBUG_LOGS
           Print (L"    [IMG] base=%lx sz=%lx\n", mBootAa64Base, mBootAa64Size);
+#endif
         }
         RecordLoadedModules ();
 #if 0
@@ -2327,7 +2341,9 @@ TryBootWindowsFromFs (
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_FIQ, ZumaSyncExc);
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SERROR, NULL);
           Cpu->RegisterInterruptHandler (Cpu, EXCEPT_AARCH64_SERROR, ZumaSyncExc);
+#ifdef ZUMA_DEBUG_LOGS
           Print (L"    [EXC] reg=%r\n", Status);
+#endif
         }
         if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, ZumaHbTimer, NULL, &HbEv))) {
           mHbEv     = HbEv;
@@ -2338,8 +2354,10 @@ TryBootWindowsFromFs (
           gBS->SetTimer (HbEv, TimerPeriodic, 10000000); // 1s
         }
       }
+#ifdef ZUMA_DEBUG_LOGS
       Print (L"    [WIN11] LoadImage OK! Starting BOOTAA64.EFI in 3s...\n");
       gBS->Stall (3000000);
+#endif
       ExitDataSize = 0;
       ExitData     = NULL;
       BmBar (5, 0xFFFFFFFFU); // WHITE: entering StartImage
@@ -2373,7 +2391,9 @@ TryBootWindowsFromFs (
       Status       = gBS->StartImage (ImageHandle, &ExitDataSize, &ExitData);
       mInBootAa64  = FALSE;
       BmBar (10, 0xFFFF0000U); // RED: StartImage returned
+#ifdef ZUMA_DEBUG_LOGS
       Print (L"    [WIN11] StartImage returned: %r\n", Status);
+#endif
       if (ExitData != NULL) {
         FreePool (ExitData);
       }
@@ -2411,6 +2431,7 @@ DeviceBootManagerUnableToBoot (
   BOOLEAN    DumpedPed;
 
   BmBar (0, 0xFF0080FFU); // BLUE: entered UnableToBoot
+#ifdef ZUMA_DEBUG_LOGS
   if (gST->ConOut != NULL) {
     gST->ConOut->SetAttribute (gST->ConOut, EFI_WHITE | EFI_BACKGROUND_BLACK);
     gST->ConOut->ClearScreen (gST->ConOut);
@@ -2423,10 +2444,19 @@ DeviceBootManagerUnableToBoot (
   if (!EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, ZumaTimerTick, NULL, &TimerEv))) {
     gBS->SetTimer (TimerEv, TimerPeriodic, 1000000); // 100ms
   }
+#else
+  (VOID)TimerEv;
+  BmBar (1, 0xFFFFFF00U); // YELLOW: ConnectAll
+  EfiBootManagerConnectAll ();
+#endif
 
   OpBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x00) & 0xFFU);
   RtBase    = ZUMA_USB_DWC3_BASE + (MmioRead32 (ZUMA_USB_DWC3_BASE + 0x18U) & ~0x1FU);
+#ifdef ZUMA_DEBUG_LOGS
   DumpXhciState (L"BOOT", OpBase);
+#else
+  (VOID)RtBase;
+#endif
   if (CountHandles (&gEfiSimpleFileSystemProtocolGuid) > 0) {
     TryBootWindowsFromFs ();
   }
@@ -2478,9 +2508,13 @@ DeviceBootManagerUnableToBoot (
                 continue;
               }
             }
+#ifdef ZUMA_DEBUG_LOGS
             Print (L"    EV[%d]: %08x %08x %08x %08x (t=%d cc=%d s=%d)\n",
                    k, E[0], E[1], E[2], E[3],
                    T, Cc, (E[3] >> 24) & 0xFF);
+#else
+            (VOID)k; (VOID)E; (VOID)T; (VOID)Cc;
+#endif
           }
         }
       }
@@ -2488,6 +2522,7 @@ DeviceBootManagerUnableToBoot (
     }
 
     if ((P1 != LastP1) || (P2 != LastP2) || (UsbIo != LastUsbIo) || (Blk != LastBlk) || (Fs != LastFs)) {
+#ifdef ZUMA_DEBUG_LOGS
       Print (L"    [%d] T=%d P1=0x%08x(CCS=%d,PED=%d) P2=0x%08x UsbIo=%d blk=%d fs=%d\n",
              Tick, (UINT32)mTimerTicks, P1, P1 & 1, (P1 >> 1) & 1, P2, UsbIo, Blk, Fs);
 
@@ -2498,6 +2533,10 @@ DeviceBootManagerUnableToBoot (
       if ((Blk > LastBlk) && (Blk > 0)) {
         PrintPartitionTable ();
       }
+#else
+      (VOID)Tick;
+      (VOID)DumpedPed;
+#endif
       if ((Fs > LastFs) && (Fs > 0)) {
         BmBar (2, 0xFFFF8000U); // ORANGE: Fs > 0 detected
         TryBootWindowsFromFs ();
