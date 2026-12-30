@@ -26,6 +26,7 @@
 
 /* Samsung Exynos S3C64XX SPI register offsets */
 #define S3C_CH_CFG          0x00u
+#define S3C_CLK_CFG         0x04u
 #define S3C_MODE_CFG        0x08u
 #define S3C_CS_REG          0x0Cu
 #define S3C_SPI_INT_EN      0x10u
@@ -37,8 +38,12 @@
 #define S3C_SWAP_CFG        0x28u
 #define S3C_FB_CLK_SEL      0x2Cu
 
-/* USI v2 wrapper registers */
-#define USI_CON             0xC0u
+#define S3C_CLK_EN          (1u << 8)
+#define S3C_CLK_VAL         (S3C_CLK_EN | 19u) /* ~5 MHz from 200 MHz ipclk_spi */
+#define S3C_PACKET_CNT_EN   (1u << 16)
+
+/* USI v2 wrapper registers (0xC0 = USI_VERSION, 0xC4 = USI_CON, 0xC8 = USI_OPTION) */
+#define USI_CON             0xC4u
 #define USI_RESET           (1u << 0)
 #define USI_OPTION          0xC8u
 #define USI_HWACG_CLKREQ_ON (1u << 1)
@@ -215,6 +220,10 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
   Ext->Status.usi_ip_con = Rd32(Ext->SpiBase, USI_CON);
   Ext->Status.usi_ip_opt = Rd32(Ext->SpiBase, USI_OPTION);
 
+  /* Enable SPI clock generator (ENCLK_ENABLE + prescaler 19) */
+  Wr32(Ext->SpiBase, S3C_CLK_CFG, S3C_CLK_VAL);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG, 0);
+
   /* Software reset SPI channel */
   Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
   KeStallExecutionProcessor(10);
@@ -222,13 +231,14 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
   Wr32(Ext->SpiBase, S3C_SPI_INT_EN, 0);
   Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Fu);
   Wr32(Ext->SpiBase, S3C_SWAP_CFG, 0);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0);
 
-  /* Master mode, 8-bit bus/ch width, leave CS inactive high */
-  Ch = Rd32(Ext->SpiBase, S3C_CH_CFG);
-  Ch &= ~(S3C_CH_SLAVE | 0xCu); /* Mode 0: CPOL=0, CPHA=0 */
+  /* Master mode (bit 4 = 0), Mode 0 (CPOL=0, CPHA=0), leave CS inactive high */
+  Ch = 0;
   Wr32(Ext->SpiBase, S3C_CH_CFG, Ch);
   Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
   Ext->Status.spi_ch_cfg_after = Rd32(Ext->SpiBase, S3C_CH_CFG);
+  Ext->Status.spi_mode_cfg     = Rd32(Ext->SpiBase, S3C_CLK_CFG);
 
   Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_SPI_OK;
   return TRUE;
@@ -243,8 +253,12 @@ static BOOLEAN SpiTransfer(ZUMA_TOUCH_EXT *Ext, const UCHAR *Tx, UCHAR *Rx, ULON
   /* Reset FIFOs cleanly before transaction */
   Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_SW_RST);
   KeStallExecutionProcessor(2);
-  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
+  Wr32(Ext->SpiBase, S3C_CLK_CFG, S3C_CLK_VAL);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG, 0);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | (Len & 0xFFFFu));
   Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Fu);
+  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
 
   /* Assert CS low */
   Wr32(Ext->SpiBase, S3C_CS_REG, 0);
@@ -267,8 +281,10 @@ static BOOLEAN SpiTransfer(ZUMA_TOUCH_EXT *Ext, const UCHAR *Tx, UCHAR *Rx, ULON
         KeStallExecutionProcessor(1);
       }
       if (S3C_RX_FIFO_LVL(St) == 0) {
+        Ext->Status.spi_status = St;
         Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
         Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
+        Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0);
         Ext->Status.spi_errors++;
         return FALSE;
       }
@@ -283,6 +299,7 @@ static BOOLEAN SpiTransfer(ZUMA_TOUCH_EXT *Ext, const UCHAR *Tx, UCHAR *Rx, ULON
   KeStallExecutionProcessor(2);
   Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
   Wr32(Ext->SpiBase, S3C_CH_CFG, 0);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0);
   return TRUE;
 }
 
