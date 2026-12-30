@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --no-input --upgrade meson ninja mako pyyaml
-          $url = "https://github.com/KhronosGroup/glslang/releases/download/main-tot/glslang-main-windows-Release.zip"
+          $url = "https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-windows-x86_64-release.zip"
           Invoke-WebRequest -Uri $url -OutFile glslang.zip
           Expand-Archive -Path glslang.zip -DestinationPath glslang -Force
           $bin = (Get-ChildItem -Path glslang -Filter "glslangValidator.exe" -Recurse | Select-Object -First 1).DirectoryName
