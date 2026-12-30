@@ -606,15 +606,17 @@ static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
   Cmu = (PUCHAR)MmMapIoSpace(Pa, 0x4000, MmNonCached);
   if (!Cmu) return;
 
-  /* MUX_CLK_HSI0_USI2 = OSCCLK (0), DIV_CLK_HSI0_USI2 = div 3 (2) -> ~8.2 MHz */
-  Wr32(Cmu, 0x101Cu, 0u);
-  Wr32(Cmu, 0x181Cu, 2u);
+  /* MUX_CLK_HSI0_USI2 = OSCCLK_HSI0 (1), DIV_CLK_HSI0_USI2 = div 1 (0) -> 24.576 / 4 = 6.144 MHz SCLK */
+  Wr32(Cmu, 0x101Cu, 1u);
+  Wr32(Cmu, 0x181Cu, 0u);
   for (k = 0; k < 4u; k++) {
     ULONG v = Rd32(Cmu, GateOffs[k]);
     v &= ~(1u << 28); /* disable auto clock gating */
     v |= (1u << 21) | (1u << 20); /* CG_VAL=1, MANUAL=1 */
     Wr32(Cmu, GateOffs[k], v);
   }
+  /* QCH_CON_USI2_HSI0_QCH: ENABLE=0, CLOCK_REQ=1 */
+  Wr32(Cmu, 0x30CCu, 0x2u);
   KeStallExecutionProcessor(20);
   Ext->Status.cmu_ipclk_after = Rd32(Cmu, 0x20FCu);
   Ext->Status.cmu_gate_after  = Rd32(Cmu, 0x2120u);
