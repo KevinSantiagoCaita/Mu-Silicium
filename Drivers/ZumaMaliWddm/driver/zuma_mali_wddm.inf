@@ -1,0 +1,85 @@
+; SPDX-License-Identifier: MIT
+; zuma_mali_wddm.inf: Google Tensor G3 Mali-G715 CSF WDDM 3.0 render-only miniport (Stage G2 bring-up). ASCII only.
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider    = %Provider%
+DriverVer   = 12/30/2026,30.26.1230.1
+CatalogFile = zuma_mali_wddm.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+rk3588gpu.sys  = 1
+mali_csffw.bin = 1
+
+[Manufacturer]
+%Mfg% = Zuma, NTARM64.10.0...16299
+
+[Zuma.NTARM64.10.0...16299]
+%Gpu.DeviceDesc% = Gpu_Device, ACPI\ZUMA0715
+
+[Gpu_Device.NT]
+FeatureScore = 0xD1
+CopyFiles    = Gpu_CopyFiles
+AddReg       = Gpu_HardwareInformation_AddReg
+
+[Gpu_CopyFiles]
+rk3588gpu.sys
+mali_csffw.bin
+
+[Gpu_HardwareInformation_AddReg]
+HKR,,HardwareInformation.AdapterString,0x00010000,"Google Tensor G3 Mali-G715 GPU"
+HKR,,HardwareInformation.ChipType,0x00010000,"Mali-G715 MC7"
+HKR,,HardwareInformation.DacType,0x00010000,"Internal"
+HKR,,HardwareInformation.BiosString,0x00010000,"mali_csffw.bin"
+HKR,,HardwareInformation.qwMemorySize,0x000B0001,00,00,00,40,00,00,00,00
+
+[Gpu_Device.NT.Services]
+AddService = rk3588gpu, 0x00000002, Gpu_Service
+
+[Gpu_Service]
+DisplayName    = %Gpu.SvcDesc%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START
+ErrorControl   = 0               ; SERVICE_ERROR_IGNORE
+LoadOrderGroup = Video
+ServiceBinary  = %13%\rk3588gpu.sys
+AddReg         = Gpu_Service_AddReg
+
+[Gpu_Service_AddReg]
+HKR,Parameters,LiveLog,0x00010003,1
+HKR,Parameters,GpuDisplay,0x00010003,0
+HKR,Parameters,PostComp,0x00010003,0
+HKR,Parameters,HwSch,0x00010003,0
+HKR,Parameters,HwFlipQueue,0x00010003,0
+HKR,Parameters,Vrr,0x00010003,0
+HKR,Parameters,PeriodicFrame,0x00010003,0
+HKR,Parameters,GpuPv,0x00010003,0
+HKR,Parameters,GpuRtpm,0x00010003,0
+HKR,Parameters,VideoRtpm,0x00010003,0
+HKR,Parameters,DisplayRtpm,0x00010003,0
+HKR,Parameters,VideoEnable,0x00010003,0
+HKR,Parameters,VideoAv1,0x00010003,0
+HKR,Parameters,VideoEnc,0x00010003,0
+HKR,Parameters,VideoDec1,0x00010003,0
+HKR,Parameters,VideoEnc1,0x00010003,0
+HKR,Parameters,VideoLegacy,0x00010003,0
+HKR,Parameters,VideoJpeg,0x00010003,0
+HKR,Parameters,VideoJpege,0x00010003,0
+HKR,Parameters,VideoRga,0x00010003,0
+HKR,Parameters,VideoIep,0x00010003,0
+
+[Strings]
+Provider       = "Mu-Silicium (Zuma)"
+Mfg            = "Google/Mu-Silicium"
+DiskName       = "ZumaMaliWddm"
+Gpu.DeviceDesc = "Google Tensor G3 Mali-G715 GPU (WDDM)"
+Gpu.SvcDesc    = "Google Tensor G3 Mali-G715 WDDM"
