@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Backport upstream Mesa v11 (Mali-G715 / G615) onto Meari-Prototype/rk3588gpu-mesa (26.0.8)."""
+from pathlib import Path
+import shutil
+import sys
+
+
+def replace_once(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if new in text:
+        print(f"SKIP (already applied): {path}")
+        return
+    if old not in text:
+        raise RuntimeError(f"Pattern not found in {path}:\n{old!r}")
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+    print(f"PATCHED: {path}")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit(f"Usage: {sys.argv[0]} <mesa-src-dir>")
+    mesa = Path(sys.argv[1]).resolve()
+    here = Path(__file__).resolve().parent
+
+    shutil.copyfile(here / "v11.xml", mesa / "src/panfrost/genxml/v11.xml")
+    print(f"COPIED: {mesa / 'src/panfrost/genxml/v11.xml'}")
+
+    # 9ff413aa: panfrost: build v11 support
+    replace_once(
+        mesa / "src/panfrost/genxml/decode.h",
+        """void pandecode_cs_trace_v10(struct pandecode_context *ctx, uint64_t trace,
+                            uint32_t trace_size, unsigned gpu_id);
+
+void pandecode_interpret_cs_v12(""",
+        """void pandecode_cs_trace_v10(struct pandecode_context *ctx, uint64_t trace,
+                            uint32_t trace_size, unsigned gpu_id);
+
+void pandecode_interpret_cs_v11(struct pandecode_context *ctx, uint64_t queue,
+                                uint32_t size, unsigned gpu_id, uint32_t *regs);
+void pandecode_cs_binary_v11(struct pandecode_context *ctx, uint64_t bin,
+                             uint32_t bin_size, unsigned gpu_id);
+void pandecode_cs_trace_v11(struct pandecode_context *ctx, uint64_t trace,
+                            uint32_t trace_size, unsigned gpu_id);
+
+void pandecode_interpret_cs_v12(""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/genxml/decode_common.c",
+        """   case 10:
+      pandecode_interpret_cs_v10(ctx, queue_gpu_va, size, gpu_id, regs);
+      break;
+   case 12:""",
+        """   case 10:
+      pandecode_interpret_cs_v10(ctx, queue_gpu_va, size, gpu_id, regs);
+      break;
+   case 11:
+      pandecode_interpret_cs_v11(ctx, queue_gpu_va, size, gpu_id, regs);
+      break;
+   case 12:""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/genxml/gen_macros.h",
+        """#elif (PAN_ARCH == 10)
+#define GENX(X) X##_v10
+#include "genxml/v10_pack.h"
+#elif (PAN_ARCH == 12)""",
+        """#elif (PAN_ARCH == 10)
+#define GENX(X) X##_v10
+#include "genxml/v10_pack.h"
+#elif (PAN_ARCH == 11)
+#define GENX(X) X##_v11
+#include "genxml/v11_pack.h"
+#elif (PAN_ARCH == 12)""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/genxml/meson.build",
+        "foreach packer : ['common', 'v4', 'v5', 'v6', 'v7', 'v9', 'v10', 'v12', 'v13']",
+        "foreach packer : ['common', 'v4', 'v5', 'v6', 'v7', 'v9', 'v10', 'v11', 'v12', 'v13']",
+    )
+    replace_once(
+        mesa / "src/panfrost/genxml/meson.build",
+        "foreach ver : ['4', '5', '6', '7', '9', '10', '12', '13']",
+        "foreach ver : ['4', '5', '6', '7', '9', '10', '11', '12', '13']",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/lib/meson.build",
+        "pixel_format_versions = ['5', '6', '7', '9', '10', '12', '13']",
+        "pixel_format_versions = ['5', '6', '7', '9', '10', '11', '12', '13']",
+    )
+    replace_once(
+        mesa / "src/panfrost/lib/meson.build",
+        "foreach ver : ['4', '5', '6', '7', '9', '10', '12', '13']",
+        "foreach ver : ['4', '5', '6', '7', '9', '10', '11', '12', '13']",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/lib/pan_format.h",
+        """extern const struct pan_blendable_format
+   pan_blendable_formats_v10[PIPE_FORMAT_COUNT];
+extern const struct pan_blendable_format
+   pan_blendable_formats_v12[PIPE_FORMAT_COUNT];""",
+        """extern const struct pan_blendable_format
+   pan_blendable_formats_v10[PIPE_FORMAT_COUNT];
+extern const struct pan_blendable_format
+   pan_blendable_formats_v11[PIPE_FORMAT_COUNT];
+extern const struct pan_blendable_format
+   pan_blendable_formats_v12[PIPE_FORMAT_COUNT];""",
+    )
+    replace_once(
+        mesa / "src/panfrost/lib/pan_format.h",
+        """   FMT_TABLE(10);
+   FMT_TABLE(12);
+   FMT_TABLE(13);
+#undef FMT_TABLE
+   default:
+      assert(!"Unsupported architecture");
+      return NULL;
+   }
+}
+
+#define pan_pipe_format_v4 pan_pipe_format_v5""",
+        """   FMT_TABLE(10);
+   FMT_TABLE(11);
+   FMT_TABLE(12);
+   FMT_TABLE(13);
+#undef FMT_TABLE
+   default:
+      assert(!"Unsupported architecture");
+      return NULL;
+   }
+}
+
+#define pan_pipe_format_v4 pan_pipe_format_v5""",
+    )
+    replace_once(
+        mesa / "src/panfrost/lib/pan_format.h",
+        """extern const struct pan_format pan_pipe_format_v10[PIPE_FORMAT_COUNT];
+extern const struct pan_format pan_pipe_format_v12[PIPE_FORMAT_COUNT];""",
+        """extern const struct pan_format pan_pipe_format_v10[PIPE_FORMAT_COUNT];
+extern const struct pan_format pan_pipe_format_v11[PIPE_FORMAT_COUNT];
+extern const struct pan_format pan_pipe_format_v12[PIPE_FORMAT_COUNT];""",
+    )
+    replace_once(
+        mesa / "src/panfrost/lib/pan_format.h",
+        """pan_format_table(unsigned arch)
+{
+   switch (arch) {
+#define FMT_TABLE(x) case x: return pan_pipe_format_v ## x
+   FMT_TABLE(4);
+   FMT_TABLE(5);
+   FMT_TABLE(6);
+   FMT_TABLE(7);
+   FMT_TABLE(9);
+   FMT_TABLE(10);
+   FMT_TABLE(12);""",
+        """pan_format_table(unsigned arch)
+{
+   switch (arch) {
+#define FMT_TABLE(x) case x: return pan_pipe_format_v ## x
+   FMT_TABLE(4);
+   FMT_TABLE(5);
+   FMT_TABLE(6);
+   FMT_TABLE(7);
+   FMT_TABLE(9);
+   FMT_TABLE(10);
+   FMT_TABLE(11);
+   FMT_TABLE(12);""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/libpan/libpan.h",
+        """#elif (PAN_ARCH == 10)
+#include "libpan_v10.h"
+#elif (PAN_ARCH == 12)""",
+        """#elif (PAN_ARCH == 10)
+#include "libpan_v10.h"
+#elif (PAN_ARCH == 11)
+#include "libpan_v11.h"
+#elif (PAN_ARCH == 12)""",
+    )
+    replace_once(
+        mesa / "src/panfrost/libpan/libpan_shaders.h",
+        """#elif (PAN_ARCH == 10)
+#include "libpan_shaders_v10.h"
+#elif (PAN_ARCH == 12)""",
+        """#elif (PAN_ARCH == 10)
+#include "libpan_shaders_v10.h"
+#elif (PAN_ARCH == 11)
+#include "libpan_shaders_v11.h"
+#elif (PAN_ARCH == 12)""",
+    )
+    replace_once(
+        mesa / "src/panfrost/libpan/meson.build",
+        "  foreach ver : ['4', '5', '6', '7', '9', '10', '12', '13']",
+        "  foreach ver : ['4', '5', '6', '7', '9', '10', '11', '12', '13']",
+    )
+    replace_once(
+        mesa / "src/panfrost/libpan/meson.build",
+        "foreach ver : pan_precomp_dir != '' ? [] : ['4', '5', '6', '7', '9', '10', '12', '13']",
+        "foreach ver : pan_precomp_dir != '' ? [] : ['4', '5', '6', '7', '9', '10', '11', '12', '13']",
+    )
+
+    # c66177bd: panvk: add v11 support
+    replace_once(
+        mesa / "src/panfrost/vulkan/meson.build",
+        "    'panvk_v6', 'panvk_v7', 'panvk_v9', 'panvk_v10', 'panvk_v12', 'panvk_v13',",
+        "    'panvk_v6', 'panvk_v7', 'panvk_v9', 'panvk_v10', 'panvk_v11', 'panvk_v12', 'panvk_v13',",
+    )
+    replace_once(
+        mesa / "src/panfrost/vulkan/meson.build",
+        "valhall_archs = [9, 10]",
+        "valhall_archs = [9, 10, 11]",
+    )
+    replace_once(
+        mesa / "src/panfrost/vulkan/meson.build",
+        "csf_archs = [10, 12, 13]",
+        "csf_archs = [10, 11, 12, 13]",
+    )
+    replace_once(
+        mesa / "src/panfrost/vulkan/meson.build",
+        "panvk_build_archs = panvk_v10_only ? [10] : [6, 7, 10, 12, 13]",
+        "panvk_build_archs = panvk_v10_only ? [10] : [6, 7, 10, 11, 12, 13]",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/vulkan/panvk_macros.h",
+        """      case 10:                                                                 \\
+         panvk_arch_name(name, v10)(__VA_ARGS__);                              \\
+         break;                                                                \\
+      case 12:""",
+        """      case 10:                                                                 \\
+         panvk_arch_name(name, v10)(__VA_ARGS__);                              \\
+         break;                                                                \\
+      case 11:                                                                 \\
+         panvk_arch_name(name, v11)(__VA_ARGS__);                              \\
+         break;                                                                \\
+      case 12:""",
+    )
+    replace_once(
+        mesa / "src/panfrost/vulkan/panvk_macros.h",
+        """      case 10:                                                                 \\
+         ret = panvk_arch_name(name, v10)(__VA_ARGS__);                        \\
+         break;                                                                \\
+      case 12:""",
+        """      case 10:                                                                 \\
+         ret = panvk_arch_name(name, v10)(__VA_ARGS__);                        \\
+         break;                                                                \\
+      case 11:                                                                 \\
+         ret = panvk_arch_name(name, v11)(__VA_ARGS__);                        \\
+         break;                                                                \\
+      case 12:""",
+    )
+    replace_once(
+        mesa / "src/panfrost/vulkan/panvk_macros.h",
+        """#elif PAN_ARCH == 10
+#define panvk_per_arch(name) panvk_arch_name(name, v10)
+#elif PAN_ARCH == 12""",
+        """#elif PAN_ARCH == 10
+#define panvk_per_arch(name) panvk_arch_name(name, v10)
+#elif PAN_ARCH == 11
+#define panvk_per_arch(name) panvk_arch_name(name, v11)
+#elif PAN_ARCH == 12""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/vulkan/panvk_physical_device.c",
+        """PER_ARCH_FUNCS(10);
+PER_ARCH_FUNCS(12);""",
+        """PER_ARCH_FUNCS(10);
+PER_ARCH_FUNCS(11);
+PER_ARCH_FUNCS(12);""",
+    )
+
+    # 73210bf6: panfrost: enable v11 gpu models (adapted for rk3588gpu-mesa 26.0.8 model format)
+    replace_once(
+        mesa / "src/panfrost/model/pan_model.c",
+        """   FIFTHGEN_MODEL(0xc800, 4, "G720",  "TTIx",""",
+        """   VALHALL_MODEL(0xb802, 4, "G715",   "TITx", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),
+                                              MODEL_RATES(4, 8, 128)),
+   VALHALL_MODEL(0xb803, 4, "G615",   "TITx", MODEL_ANISO(ALL),  MODEL_TB_SIZES(32768, 16384),
+                                              MODEL_RATES(4, 8, 128)),
+
+   FIFTHGEN_MODEL(0xc800, 4, "G720",  "TTIx",""",
+    )
+
+
+if __name__ == "__main__":
+    main()
