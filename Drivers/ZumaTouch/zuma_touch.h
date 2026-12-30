@@ -18,6 +18,8 @@ typedef unsigned long long uint64_t;
   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_ZUMATOUCH_DUMP_ACPM \
   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_ZUMATOUCH_SPI_TEST \
+  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef enum _ZUMA_TOUCH_STAGE {
   ZUMA_TOUCH_STAGE_INIT       = 0,
@@ -91,4 +93,33 @@ typedef struct _ZUMA_TOUCH_STATUS {
   uint32_t spi_mode_cfg_xfer;
   uint32_t spi_pkt_cnt_xfer;
 } ZUMA_TOUCH_STATUS;
+
+typedef struct _ZUMA_SPI_TEST_IN {
+  uint32_t mux_val;    /* 0 = PERI_USER, 1 = OSCCLK_HSI0 */
+  uint32_t div_val;    /* 0..15 */
+  uint32_t qch_val;    /* e.g. 0x2, 0x3, 0x6, 0x7 */
+  uint32_t usi_opt;    /* e.g. 0x0, 0x2 */
+  uint32_t cs_mode;    /* 0 = manual CS (0), 1 = auto CS before CH_CFG, 2 = auto CS after CH_CFG */
+  uint32_t clk_cfg;    /* 0 = don't touch, non-zero = write to S3C_CLK_CFG (0x04) */
+  uint32_t pulse_usi;  /* 1 = pulse USI_CON 1->0 before SPI init */
+  uint32_t do_goodix;  /* 1 = also run GoodixRead(0x10014, 16) */
+} ZUMA_SPI_TEST_IN;
+
+typedef struct _ZUMA_SPI_TEST_OUT {
+  uint32_t loopback_ok;
+  uint32_t loopback_rx;
+  uint32_t lb_status;        /* S3C_SPI_STATUS right after loopback timeout or completion */
+  uint32_t spi_regs[12];     /* 0x00, 0x04, ..., 0x2C during/after loopback (0x1C skipped) */
+  uint32_t usi_ver;          /* 0xC0 */
+  uint32_t usi_con;          /* 0xC4 */
+  uint32_t usi_opt;          /* 0xC8 */
+  uint32_t cmu_mux;          /* 0x101C */
+  uint32_t cmu_div;          /* 0x181C */
+  uint32_t cmu_qch;          /* 0x30CC */
+  uint32_t cmu_ipclk;        /* 0x20FC */
+  uint32_t cmu_pclk;         /* 0x2100 */
+  uint32_t cmu_rstnsync;     /* 0x20BC */
+  uint32_t goodix_ok;
+  uint8_t  goodix_fw[16];
+} ZUMA_SPI_TEST_OUT;
 #pragma pack(pop)

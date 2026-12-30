@@ -261,19 +261,18 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
     return FALSE;
   }
 
-  /* Match Google s3c64xx_spi_runtime_resume(): switch USI to I2C, clear USI_CON, switch to SPI */
+  /* Pulse USI_CON 1->0 while selecting SPI mode, then enable HWACG CLKREQ */
+  Wr32(Ext->SpiBase, USI_CON, 1u);
+  KeStallExecutionProcessor(10);
   if (Ext->UsiBase) {
-    Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_I2C);
+    Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
     KeStallExecutionProcessor(5);
   }
   Wr32(Ext->SpiBase, USI_CON, 0u);
   Wr32(Ext->SpiBase, USI_OPTION, USI_HWACG_CLKREQ_ON);
+  KeStallExecutionProcessor(10);
   if (Ext->UsiBase) {
-    Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
-    KeStallExecutionProcessor(10);
     Ext->Status.usi_con_after = Rd32(Ext->UsiBase, ZUMA_USI_OFF);
-  } else {
-    KeStallExecutionProcessor(10);
   }
   Ext->Status.usi_ip_con = Rd32(Ext->SpiBase, USI_CON);
   Ext->Status.usi_ip_opt = Rd32(Ext->SpiBase, USI_OPTION);
@@ -650,7 +649,13 @@ static VOID EnableLdoIfOff(ZUMA_TOUCH_EXT *Ext, ULONG Ch2Desc, UCHAR Reg, uint32
   *OutLog = ((uint32_t)Before << 16) | (uint32_t)After;
 }
 
-static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
+static VOID EnableUsi2ClocksEx(
+  ZUMA_TOUCH_EXT *Ext,
+  ULONG MuxVal,
+  ULONG DivVal,
+  ULONG QchVal,
+  ZUMA_SPI_TEST_OUT *OptOut
+) {
   /*
    * Touch ONLY the exact verified USI2_HSI0 offsets from cal-if/zuma/cmucal-sfr.c
    * (CMU_HSI0 = 0x11000000). Never sweep!
@@ -660,6 +665,7 @@ static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
   PUCHAR Cmu;
   static const ULONG GateOffs[4] = { 0x2120u, 0x20FCu, 0x2100u, 0x20BCu };
   ULONG k, Spin;
+  ULONG Ipclk, Gate, Mux, Div, Qch, Pclk, Rst;
 
   Pa.QuadPart = 0x11000000ULL;
   Cmu = (PUCHAR)MmMapIoSpace(Pa, 0x4000, MmNonCached);
@@ -673,33 +679,150 @@ static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
     Wr32(Cmu, GateOffs[k], v);
   }
 
-  /* 2. QCH_CON_USI2_HSI0_QCH: ENABLE=0, CLOCK_REQ=1 */
-  Wr32(Cmu, 0x30CCu, 0x2u);
+  /* 2. QCH_CON_USI2_HSI0_QCH */
+  Wr32(Cmu, 0x30CCu, QchVal);
 
-  /* 3. MUX_CLK_HSI0_USI2 = OSCCLK_HSI0 (1), AUTO_CLKGATING=0; wait for BUSY==0 */
-  Wr32(Cmu, 0x101Cu, 0x1u);
+  /* 3. MUX_CLK_HSI0_USI2 (0=PERI_USER, 1=OSCCLK_HSI0), AUTO_CLKGATING=0; wait BUSY==0 */
+  Wr32(Cmu, 0x101Cu, MuxVal & 1u);
   for (Spin = 0; Spin < 1000u; Spin++) {
     if ((Rd32(Cmu, 0x101Cu) & (1u << 16)) == 0u) break;
     KeStallExecutionProcessor(1);
   }
 
-  /* 4. DIV_CLK_HSI0_USI2 = div 1 (0), AUTO_CLKGATING=0; wait for BUSY==0 */
-  Wr32(Cmu, 0x181Cu, 0x0u);
+  /* 4. DIV_CLK_HSI0_USI2 (0..15), AUTO_CLKGATING=0; wait BUSY==0 */
+  Wr32(Cmu, 0x181Cu, DivVal & 0xFu);
   for (Spin = 0; Spin < 1000u; Spin++) {
     if ((Rd32(Cmu, 0x181Cu) & (1u << 16)) == 0u) break;
     KeStallExecutionProcessor(1);
   }
 
   KeStallExecutionProcessor(20);
-  Ext->Status.cmu_ipclk_after = Rd32(Cmu, 0x20FCu);
-  Ext->Status.cmu_gate_after  = Rd32(Cmu, 0x2120u);
-  Ext->Status.cmu_mux_after   = Rd32(Cmu, 0x101Cu);
-  Ext->Status.cmu_div_after   = Rd32(Cmu, 0x181Cu);
-  Ext->Status.cmu_qch_after   = Rd32(Cmu, 0x30CCu);
+  Ipclk = Rd32(Cmu, 0x20FCu);
+  Gate  = Rd32(Cmu, 0x2120u);
+  Mux   = Rd32(Cmu, 0x101Cu);
+  Div   = Rd32(Cmu, 0x181Cu);
+  Qch   = Rd32(Cmu, 0x30CCu);
+  Pclk  = Rd32(Cmu, 0x2100u);
+  Rst   = Rd32(Cmu, 0x20BCu);
+
+  Ext->Status.cmu_ipclk_after = Ipclk;
+  Ext->Status.cmu_gate_after  = Gate;
+  Ext->Status.cmu_mux_after   = Mux;
+  Ext->Status.cmu_div_after   = Div;
+  Ext->Status.cmu_qch_after   = Qch;
   Ext->Status.cmu_peri_user   = Rd32(Cmu, 0x0680u);
   Ext->Status.cmu_ctrl_opt    = Rd32(Cmu, 0x0800u);
 
+  if (OptOut) {
+    OptOut->cmu_mux      = Mux;
+    OptOut->cmu_div      = Div;
+    OptOut->cmu_qch      = Qch;
+    OptOut->cmu_ipclk    = Ipclk;
+    OptOut->cmu_pclk     = Pclk;
+    OptOut->cmu_rstnsync = Rst;
+  }
+
   MmUnmapIoSpace(Cmu, 0x4000);
+}
+
+static VOID EnableUsi2Clocks(ZUMA_TOUCH_EXT *Ext) {
+  /* Default: PERI_USER (0), div 10 (9 -> 40 MHz IPCLK -> 10 MHz SCLK), QCH = 0x6 */
+  EnableUsi2ClocksEx(Ext, 0u, 9u, 0x6u, NULL);
+}
+
+static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI_TEST_OUT *Out) {
+  const UCHAR LbTx[4] = { 0xA5u, 0x5Au, 0x12u, 0x34u };
+  UCHAR LbRx[4] = { 0, 0, 0, 0 };
+  ULONG i, Spin;
+  ULONG St = 0;
+  BOOLEAN TimedOut = FALSE;
+
+  RtlZeroMemory(Out, sizeof(*Out));
+  EnableUsi2ClocksEx(Ext, In->mux_val, In->div_val, In->qch_val, Out);
+
+  if (In->pulse_usi) {
+    Wr32(Ext->SpiBase, USI_CON, 1u);
+    KeStallExecutionProcessor(10);
+    if (Ext->UsiBase) {
+      Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+      KeStallExecutionProcessor(5);
+    }
+    Wr32(Ext->SpiBase, USI_CON, 0u);
+  }
+  Wr32(Ext->SpiBase, USI_OPTION, In->usi_opt);
+  KeStallExecutionProcessor(10);
+
+  if (In->clk_cfg != 0u) {
+    Wr32(Ext->SpiBase, S3C_CLK_CFG, In->clk_cfg);
+  }
+
+  SpiFlushFifo(Ext);
+  Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+  Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0x1Eu);
+  Wr32(Ext->SpiBase, S3C_PENDING_CLR, 0u);
+
+  if (In->cs_mode == 1u) {
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+  }
+
+  for (i = 0; i < 4u; i++) {
+    Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
+  }
+
+  Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+
+  if (In->cs_mode == 0u) {
+    Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
+  } else if (In->cs_mode == 2u) {
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+  }
+
+  for (i = 0; i < 4u; i++) {
+    St = 0u;
+    for (Spin = 0; Spin < 5000u; Spin++) {
+      St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+      if (S3C_RX_FIFO_LVL(St) > 0u) break;
+      KeStallExecutionProcessor(1);
+    }
+    if (S3C_RX_FIFO_LVL(St) == 0u) {
+      TimedOut = TRUE;
+      break;
+    }
+    LbRx[i] = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
+  }
+
+  Out->lb_status = St;
+  for (i = 0; i < 12u; i++) {
+    if (i == 7u) {
+      Out->spi_regs[i] = 0u; /* skip 0x1C RX_DATA to avoid popping FIFO */
+    } else {
+      Out->spi_regs[i] = Rd32(Ext->SpiBase, i * 4u);
+    }
+  }
+  Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+  Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+  Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+
+  Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+  SpiFlushFifo(Ext);
+
+  if (TimedOut) {
+    Out->loopback_ok = 0u;
+  } else {
+    Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
+                       ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
+    Out->loopback_ok = (LbRx[0] == 0xA5u && LbRx[1] == 0x5Au &&
+                        LbRx[2] == 0x12u && LbRx[3] == 0x34u) ? 1u : 2u;
+  }
+
+  if (In->do_goodix && Out->loopback_ok == 1u) {
+    if (GoodixRead(Ext, GOODIX_FW_VER_ADDR_D, Out->goodix_fw, sizeof(Out->goodix_fw))) {
+      Out->goodix_ok = IsDummyData(Out->goodix_fw, sizeof(Out->goodix_fw)) ? 2u : 1u;
+    }
+  }
 }
 
 static VOID AcpmInitAndProbe(ZUMA_TOUCH_EXT *Ext) {
@@ -975,6 +1098,20 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
     } else {
       St = STATUS_BUFFER_TOO_SMALL;
     }
+  } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_SPI_TEST) {
+    if (!Ext->SpiBase) {
+      St = STATUS_DEVICE_NOT_READY;
+    } else if (Sp->Parameters.DeviceIoControl.InputBufferLength >= sizeof(ZUMA_SPI_TEST_IN) &&
+               Sp->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ZUMA_SPI_TEST_OUT) &&
+               Irp->AssociatedIrp.SystemBuffer != NULL) {
+      ZUMA_SPI_TEST_IN TestIn;
+      RtlCopyMemory(&TestIn, Irp->AssociatedIrp.SystemBuffer, sizeof(TestIn));
+      RunSpiTest(Ext, &TestIn, (ZUMA_SPI_TEST_OUT *)Irp->AssociatedIrp.SystemBuffer);
+      St = STATUS_SUCCESS;
+      Info = sizeof(ZUMA_SPI_TEST_OUT);
+    } else {
+      St = STATUS_BUFFER_TOO_SMALL;
+    }
   } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_DUMP_ACPM) {
     ULONG BaseOff = Ext->Status.acpm_chans_off;
     if (!Ext->SramBase || BaseOff == 0 || BaseOff + 64u * sizeof(ULONG) > ZUMA_ACPM_SRAM_SIZE) {
@@ -988,6 +1125,20 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
       }
       St = STATUS_SUCCESS;
       Info = 64u * sizeof(ULONG);
+    } else {
+      St = STATUS_BUFFER_TOO_SMALL;
+    }
+  } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_SPI_TEST) {
+    if (!Ext->SpiBase) {
+      St = STATUS_DEVICE_NOT_READY;
+    } else if (Sp->Parameters.DeviceIoControl.InputBufferLength >= sizeof(ZUMA_SPI_TEST_IN) &&
+               Sp->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ZUMA_SPI_TEST_OUT) &&
+               Irp->AssociatedIrp.SystemBuffer != NULL) {
+      ZUMA_SPI_TEST_IN TestIn;
+      RtlCopyMemory(&TestIn, Irp->AssociatedIrp.SystemBuffer, sizeof(TestIn));
+      RunSpiTest(Ext, &TestIn, (ZUMA_SPI_TEST_OUT *)Irp->AssociatedIrp.SystemBuffer);
+      St = STATUS_SUCCESS;
+      Info = sizeof(ZUMA_SPI_TEST_OUT);
     } else {
       St = STATUS_BUFFER_TOO_SMALL;
     }
