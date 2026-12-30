@@ -233,7 +233,11 @@ GpuOpPowerOn (PGPU_DEVICE Dev, const RK3588GPU_POWER_IN *In, RK3588GPU_POWER_OUT
     Out->Result.Step = RK3588GPU_STEP_STATE;
     return;
   }
+#ifdef ZUMA_MALI_G715
+  if (Dev->Regs == NULL) {
+#else
   if (Dev->Pmu == NULL || Dev->Cru == NULL || Dev->Regs == NULL) {
+#endif
     Out->Result.Status = STATUS_DEVICE_NOT_READY;
     Out->Result.Step = RK3588GPU_STEP_PRECHECK;
     return;

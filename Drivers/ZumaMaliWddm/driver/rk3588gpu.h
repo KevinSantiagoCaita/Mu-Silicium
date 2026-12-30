@@ -562,24 +562,28 @@ GpuWr64 (PGPU_DEVICE Dev, ULONG Off, ULONG64 Val)
 FORCEINLINE ULONG
 GpuPmuRd (PGPU_DEVICE Dev, ULONG Off)
 {
+  if (Dev->Pmu == NULL) return 0;
   return READ_REGISTER_ULONG(&Dev->Pmu[Off / 4]);
 }
 
 FORCEINLINE VOID
 GpuPmuWr (PGPU_DEVICE Dev, ULONG Off, ULONG Val)
 {
+  if (Dev->Pmu == NULL) return;
   WRITE_REGISTER_ULONG(&Dev->Pmu[Off / 4], Val);
 }
 
 FORCEINLINE ULONG
 GpuCruRd (PGPU_DEVICE Dev, ULONG Off)
 {
+  if (Dev->Cru == NULL) return 0;
   return READ_REGISTER_ULONG(&Dev->Cru[Off / 4]);
 }
 
 FORCEINLINE VOID
 GpuCruWr (PGPU_DEVICE Dev, ULONG Off, ULONG Val)
 {
+  if (Dev->Cru == NULL) return;
   WRITE_REGISTER_ULONG(&Dev->Cru[Off / 4], Val);
 }
 
