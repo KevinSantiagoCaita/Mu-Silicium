@@ -275,6 +275,24 @@ PER_ARCH_FUNCS(11);
 PER_ARCH_FUNCS(12);""",
     )
 
+    replace_once(
+        mesa / "src/panfrost/vulkan/panvk_video_queue.c",
+        """PANVK_VIDEO_QUERY_PER_ARCH(10);
+PANVK_VIDEO_QUERY_PER_ARCH(12);""",
+        """PANVK_VIDEO_QUERY_PER_ARCH(10);
+PANVK_VIDEO_QUERY_PER_ARCH(11);
+PANVK_VIDEO_QUERY_PER_ARCH(12);""",
+    )
+
+    replace_once(
+        mesa / "src/panfrost/vulkan/panvk_video_gpu.c",
+        """PANVK_VIDEO_GPU_PER_ARCH(10);
+PANVK_VIDEO_GPU_PER_ARCH(12);""",
+        """PANVK_VIDEO_GPU_PER_ARCH(10);
+PANVK_VIDEO_GPU_PER_ARCH(11);
+PANVK_VIDEO_GPU_PER_ARCH(12);""",
+    )
+
     # 73210bf6: panfrost: enable v11 gpu models (adapted for rk3588gpu-mesa 26.0.8 model format)
     replace_once(
         mesa / "src/panfrost/model/pan_model.c",
