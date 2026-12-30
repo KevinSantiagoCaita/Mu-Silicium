@@ -16,6 +16,8 @@ typedef unsigned long long uint64_t;
 
 #define IOCTL_ZUMATOUCH_GET_STATUS \
   CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_ZUMATOUCH_DUMP_CMU \
+  CTL_CODE(FILE_DEVICE_UNKNOWN, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 typedef enum _ZUMA_TOUCH_STAGE {
   ZUMA_TOUCH_STAGE_INIT       = 0,
@@ -62,5 +64,8 @@ typedef struct _ZUMA_TOUCH_STATUS {
   uint32_t usi_ip_con;
   uint32_t usi_ip_opt;
   uint32_t spi_ch_cfg_after;
+
+  uint32_t loopback_ok;
+  uint32_t loopback_rx;
 } ZUMA_TOUCH_STATUS;
 #pragma pack(pop)
