@@ -45,9 +45,9 @@ jobs:
           $spec = Get-ChildItem -Path "$kitRoot\Include" -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
           $sharedIncDir = $spec.DirectoryName
           $kmLibDir = "$kitRoot\Lib\$sdkVer\km\arm64"
-          $umIncDir = "$kitRoot\Include\$($spec.Directory.Parent.Name)\um"
-
-          Write-Host "SDK=$sdkVer kmInc=$kmIncDir sharedInc=$sharedIncDir kmLib=$kmLibDir"
+          $acpi = Get-ChildItem -Path "$kitRoot\Include" -Filter "acpiioct.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\acpiioct\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          $acpiSharedDir = if ($acpi) { $acpi.DirectoryName } else { "$kitRoot\Include\$sdkVer\shared" }
+          Write-Host "SDK=$sdkVer kmInc=$kmIncDir sharedInc=$sharedIncDir acpiShared=$acpiSharedDir kmLib=$kmLibDir"
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -88,7 +88,7 @@ jobs:
             /DDXGKDDI_INTERFACE_VERSION=DXGKDDI_INTERFACE_VERSION_WDDM3_0 `
             /DRKG_DDI_LEVEL=30 /DRKG_WDDM=1 /DZUMA_MALI_G715=1 `
             /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 `
-            "/I$drvDir" "/I$genDir" "/I$kmIncDir" "/I$kmCrtIncDir" "/I$sharedIncDir" "/I$msvcIncDir" `
+            "/I$drvDir" "/I$genDir" "/I$kmIncDir" "/I$kmCrtIncDir" "/I$acpiSharedDir" "/I$sharedIncDir" "/I$msvcIncDir" `
             "/Fo$objDir\" "/Fd$objDir\rk3588gpu.pdb" `
             @cFiles
           if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
