@@ -51,6 +51,7 @@
 #define USI_CON             0xC4u
 #define USI_RESET           (1u << 0)
 #define USI_OPTION          0xC8u
+#define USI_OPT_MASTER      (1u << 0)
 #define USI_HWACG_CLKREQ_ON (1u << 1)
 #define USI_SW_CONF_SPI     0x2u
 #define USI_SW_CONF_I2C     0x4u
@@ -187,6 +188,9 @@ typedef struct _ZUMA_TOUCH_EXT {
   KEVENT             StopEvent;
   BOOLEAN            Stopping;
 
+  USHORT             TouchHeadLen;
+  USHORT             PointStructLen;
+
   ZUMA_TOUCH_STATUS  Status;
 } ZUMA_TOUCH_EXT;
 
@@ -269,7 +273,7 @@ static BOOLEAN SpiInit(ZUMA_TOUCH_EXT *Ext) {
     KeStallExecutionProcessor(5);
   }
   Wr32(Ext->SpiBase, USI_CON, 0u);
-  Wr32(Ext->SpiBase, USI_OPTION, USI_HWACG_CLKREQ_ON);
+  Wr32(Ext->SpiBase, USI_OPTION, USI_OPT_MASTER | USI_HWACG_CLKREQ_ON);
   KeStallExecutionProcessor(10);
   if (Ext->UsiBase) {
     Ext->Status.usi_con_after = Rd32(Ext->UsiBase, ZUMA_USI_OFF);
@@ -418,25 +422,40 @@ static BOOLEAN GoodixWriteByte(ZUMA_TOUCH_EXT *Ext, ULONG Addr, UCHAR Val) {
   return SpiTransfer(Ext, Tx, NULL, sizeof(Tx));
 }
 
-static ULONG ParseTouchDataAddr(const UCHAR *Data, USHORT Length) {
+static BOOLEAN ParseIcInfoMisc(
+  const UCHAR *Data,
+  USHORT Length,
+  ULONG *OutAddr,
+  USHORT *OutHeadLen,
+  USHORT *OutPointLen
+) {
   /*
-   * Matches Linux drivers/input/touchscreen/goodix_berlin_core.c:
+   * Matches Pixel 8 goodix_ts_core.h goodix_ic_info_misc:
    *   le16 length (2) + ic_info_version (16) + ic_info_feature (10)
    *   + drv_num/sen_num/button_num/force_num (4)
    *   + 5 variable LE16 param arrays (active_scan_rate, mutual_freq,
    *     self_tx_freq, self_rx_freq, stylus_freq)
-   *   + ic_info_misc (touch_data_addr at offset 42 within misc)
+   *   + ic_info_misc:
+   *       touch_data_addr     at offset 44 (u32)
+   *       touch_data_head_len at offset 48 (u16)
+   *       point_struct_len    at offset 50 (u16)
    */
   ULONG Off = 2 + 16 + 10 + 4;
+  USHORT hl, pl;
   int i;
-  if (Off >= Length) return 0;
+  if (Off >= Length) return FALSE;
   for (i = 0; i < 5; i++) {
     UCHAR Num = Data[Off++];
     Off += (ULONG)Num * 2u;
-    if (Off >= Length) return 0;
+    if (Off >= Length) return FALSE;
   }
-  if (Off + 42 + 4 > Length) return 0;
-  return Le32(Data + Off + 42);
+  if (Off + 52 > Length) return FALSE;
+  *OutAddr = Le32(Data + Off + 44);
+  hl = Le16(Data + Off + 48);
+  pl = Le16(Data + Off + 50);
+  *OutHeadLen  = (hl >= 8 && hl <= 32) ? hl : 8u;
+  *OutPointLen = (pl >= 8 && pl <= 32) ? pl : 8u;
+  return (*OutAddr != 0);
 }
 
 static VOID GoodixProbe(ZUMA_TOUCH_EXT *Ext) {
@@ -466,9 +485,13 @@ static VOID GoodixProbe(ZUMA_TOUCH_EXT *Ext) {
 
   if (GoodixReadLarge(Ext, GOODIX_IC_INFO_ADDR_D, IcBuf, IcLen) &&
       !IsDummyData(IcBuf, IcLen)) {
-    ULONG Addr = ParseTouchDataAddr(IcBuf, IcLen);
-    if (Addr != 0) {
+    ULONG Addr = 0;
+    USHORT HeadLen = 8, PtLen = 8;
+    if (ParseIcInfoMisc(IcBuf, IcLen, &Addr, &HeadLen, &PtLen)) {
       Ext->Status.touch_data_addr = Addr;
+      Ext->TouchHeadLen = HeadLen;
+      Ext->PointStructLen = PtLen;
+      Ext->Status.reserved0 = PtLen;
       Ext->Status.probe_stage = ZUMA_TOUCH_STAGE_IC_INFO_OK;
     }
   }
@@ -496,18 +519,22 @@ static VOID TouchEvtGetFeature(
 static VOID TouchPollThread(PVOID Context) {
   ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Context;
   LARGE_INTEGER Delay;
-  UCHAR Buf[8 + GOODIX_MAX_TOUCH * 8 + 2];
+  UCHAR Buf[32 + GOODIX_MAX_TOUCH * 32 + 4];
   HID_TOUCH_REPORT Report;
   USHORT ScanTime = 0;
 
   Delay.QuadPart = -80000LL; /* 8 ms (~125 Hz) */
 
   while (!Ext->Stopping) {
+    ULONG HeadLen = Ext->TouchHeadLen ? Ext->TouchHeadLen : 8u;
+    ULONG PtLen   = Ext->PointStructLen ? Ext->PointStructLen : 8u;
+    ULONG InitLen = HeadLen + 2u * PtLen + 2u;
+
     KeWaitForSingleObject(&Ext->StopEvent, Executive, KernelMode, FALSE, &Delay);
     if (Ext->Stopping) break;
 
     Ext->Status.poll_count++;
-    if (!GoodixRead(Ext, Ext->Status.touch_data_addr, Buf, 8 + 2 * 8 + 2)) {
+    if (!GoodixReadLarge(Ext, Ext->Status.touch_data_addr, Buf, InitLen)) {
       continue;
     }
 
@@ -520,8 +547,8 @@ static VOID TouchPollThread(PVOID Context) {
     if (Count > GOODIX_MAX_TOUCH) Count = GOODIX_MAX_TOUCH;
 
     if (Count > 2) {
-      GoodixRead(Ext, Ext->Status.touch_data_addr + 8 + 2 * 8 + 2,
-                 Buf + 8 + 2 * 8 + 2, (Count - 2) * 8);
+      GoodixReadLarge(Ext, Ext->Status.touch_data_addr + HeadLen + 2u * PtLen,
+                      Buf + HeadLen + 2u * PtLen, (Count - 2u) * PtLen);
     }
 
     /* Acknowledge event */
@@ -533,7 +560,7 @@ static VOID TouchPollThread(PVOID Context) {
     Report.ScanTime = ScanTime++;
 
     for (UCHAR i = 0; i < Count; i++) {
-      const UCHAR *Pt = Buf + 8 + i * 8;
+      const UCHAR *Pt = Buf + HeadLen + i * PtLen;
       UCHAR Id = (Pt[0] >> 4) & 0x0Fu;
       USHORT X = Le16(Pt + 2);
       USHORT Y = Le16(Pt + 4);
@@ -809,6 +836,547 @@ static VOID RunSpiTest(ZUMA_TOUCH_EXT *Ext, const ZUMA_SPI_TEST_IN *In, ZUMA_SPI
   }
   Wr32(Ext->SpiBase, USI_OPTION, In->usi_opt);
   KeStallExecutionProcessor(10);
+
+  if (In->cs_mode >= 10u && In->cs_mode <= 13u) {
+    ULONG Mode = S3C_MODE_TRAILCNT;
+    if (In->cs_mode == 10u) {
+      Wr32(Ext->SpiBase, USI_CON, 1u);
+      KeStallExecutionProcessor(10);
+      Wr32(Ext->SpiBase, USI_CON, 0u);
+      Wr32(Ext->SpiBase, USI_OPTION, 0u);
+      KeStallExecutionProcessor(10);
+      Mode |= S3C_MODE_LOOPBACK;
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, Mode);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      for (i = 0; i < 4u; i++) Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+    } else if (In->cs_mode == 11u || In->cs_mode == 13u) {
+      SpiFlushFifo(Ext);
+      Mode |= (2u << 29) | (2u << 17) | ((In->cs_mode == 11u) ? S3C_MODE_LOOPBACK : 0u);
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, Mode);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 1u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 1u);
+      if (In->cs_mode == 11u) {
+        Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      }
+      Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, 0x34125AA5u);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+      if (In->cs_mode == 13u) {
+        Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
+      }
+    } else { /* cs_mode == 12 */
+      SpiFlushFifo(Ext);
+      Wr32(Ext->SpiBase, S3C_SPI_INT_EN, 0x7Fu);
+      Wr32(Ext->SpiBase, S3C_FB_CLK_SEL, 0x03u);
+      Mode |= S3C_MODE_LOOPBACK;
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, Mode);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      for (i = 0; i < 4u; i++) Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0x0Fu); /* CPOL|CPHA|RX|TX */
+    }
+
+    if (In->cs_mode == 11u || In->cs_mode == 13u) {
+      St = 0u;
+      for (Spin = 0; Spin < 5000u; Spin++) {
+        St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+        if (S3C_RX_FIFO_LVL(St) > 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      Out->lb_status = St;
+      if (S3C_RX_FIFO_LVL(St) > 0u) {
+        ULONG RxW = Rd32(Ext->SpiBase, S3C_SPI_RX_DATA);
+        Out->loopback_rx = RxW;
+        Out->loopback_ok = (RxW == 0x34125AA5u) ? 1u : 2u;
+      }
+    } else {
+      for (i = 0; i < 4u; i++) {
+        St = 0u;
+        for (Spin = 0; Spin < 5000u; Spin++) {
+          St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+          if (S3C_RX_FIFO_LVL(St) > 0u) break;
+          KeStallExecutionProcessor(1);
+        }
+        if (S3C_RX_FIFO_LVL(St) == 0u) { TimedOut = TRUE; break; }
+        LbRx[i] = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
+      }
+      Out->lb_status = St;
+      if (!TimedOut) {
+        Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
+                           ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
+        Out->loopback_ok = (LbRx[0] == 0xA5u && LbRx[1] == 0x5Au &&
+                            LbRx[2] == 0x12u && LbRx[3] == 0x34u) ? 1u : 2u;
+      }
+    }
+    for (i = 0; i < 12u; i++) {
+      Out->spi_regs[i] = (i == 7u) ? 0u : Rd32(Ext->SpiBase, i * 4u);
+    }
+    Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+    Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+    Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+    Wr32(Ext->SpiBase, S3C_SPI_INT_EN, 0u);
+    Wr32(Ext->SpiBase, S3C_FB_CLK_SEL, 0u);
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+    SpiFlushFifo(Ext);
+    return;
+  }
+
+  if (In->cs_mode >= 14u && In->cs_mode <= 17u) {
+    ULONG Mode = S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK;
+    if (In->cs_mode == 16u) {
+      /* Sibling SPI21 / USI3_HSI0 (0x111E0000) */
+      PHYSICAL_ADDRESS CmuPa, Spi21Pa;
+      PUCHAR Cmu, Spi21;
+      ULONG Loops;
+      CmuPa.QuadPart = 0x11000000ULL;
+      Spi21Pa.QuadPart = 0x111E0000ULL;
+      Cmu = (PUCHAR)MmMapIoSpace(CmuPa, 0x4000, MmNonCached);
+      Spi21 = (PUCHAR)MmMapIoSpace(Spi21Pa, 0x1000, MmNonCached);
+      if (!Cmu || !Spi21) {
+        if (Cmu) MmUnmapIoSpace(Cmu, 0x4000);
+        if (Spi21) MmUnmapIoSpace(Spi21, 0x1000);
+        Out->loopback_ok = 0xEEu;
+        return;
+      }
+
+      /* Ungate ONLY verified USI3_HSI0 offsets from cmucal-sfr.c */
+      Wr32(Cmu, 0x2108u, 0u);   /* PCLK */
+      Wr32(Cmu, 0x2124u, 0u);   /* GATE */
+      Wr32(Cmu, 0x2104u, 0u);   /* IPCLK */
+      Wr32(Cmu, 0x20D0u, 0u);   /* RSTNSYNC */
+      Wr32(Cmu, 0x30D0u, 0x6u); /* QCH, CLOCK_REQ=1 */
+      Wr32(Cmu, 0x1020u, 1u);   /* MUX = OSCCLK_HSI0 */
+      for (Spin = 0; Spin < 1000u; Spin++) {
+        if ((Rd32(Cmu, 0x1020u) & (1u << 16)) == 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      Wr32(Cmu, 0x1820u, 0u);   /* DIV = 0 */
+      for (Spin = 0; Spin < 1000u; Spin++) {
+        if ((Rd32(Cmu, 0x1820u) & (1u << 16)) == 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      KeStallExecutionProcessor(20);
+      Out->cmu_mux      = Rd32(Cmu, 0x1020u);
+      Out->cmu_div      = Rd32(Cmu, 0x1820u);
+      Out->cmu_qch      = Rd32(Cmu, 0x30D0u);
+      Out->cmu_ipclk    = Rd32(Cmu, 0x2104u);
+      Out->cmu_pclk     = Rd32(Cmu, 0x2108u);
+      Out->cmu_rstnsync = Rd32(Cmu, 0x20D0u);
+
+      /* I2C -> USI_CON=0 -> SPI on USI3_HSI0 (0x11021020) */
+      if (Ext->UsiBase) {
+        Wr32(Ext->UsiBase, 0x020u, USI_SW_CONF_I2C);
+        KeStallExecutionProcessor(10);
+      }
+      Wr32(Spi21, USI_CON, 0u);
+      KeStallExecutionProcessor(10);
+      if (Ext->UsiBase) {
+        Wr32(Ext->UsiBase, 0x020u, USI_SW_CONF_SPI);
+        KeStallExecutionProcessor(10);
+      }
+      Wr32(Spi21, USI_OPTION, In->usi_opt);
+      KeStallExecutionProcessor(10);
+
+      /* Flush SPI21 */
+      Wr32(Spi21, S3C_CH_CFG, S3C_CH_SW_RST);
+      for (Loops = 0; Loops < 1000u; Loops++) {
+        if (S3C_TX_FIFO_LVL(Rd32(Spi21, S3C_SPI_STATUS)) == 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      Wr32(Spi21, S3C_CH_CFG, 0u);
+
+      /* 4-byte self-loopback on SPI21 */
+      Wr32(Spi21, S3C_MODE_CFG, Mode);
+      Wr32(Spi21, S3C_PACKET_CNT, 0u);
+      Wr32(Spi21, S3C_PACKET_CNT, 4u);
+      Wr32(Spi21, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+      Wr32(Spi21, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      for (i = 0; i < 4u; i++) Wr32(Spi21, S3C_SPI_TX_DATA, LbTx[i]);
+      Wr32(Spi21, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+
+      for (i = 0; i < 4u; i++) {
+        St = 0u;
+        for (Spin = 0; Spin < 5000u; Spin++) {
+          St = Rd32(Spi21, S3C_SPI_STATUS);
+          if (S3C_RX_FIFO_LVL(St) > 0u) break;
+          KeStallExecutionProcessor(1);
+        }
+        if (S3C_RX_FIFO_LVL(St) == 0u) { TimedOut = TRUE; break; }
+        LbRx[i] = (UCHAR)(Rd32(Spi21, S3C_SPI_RX_DATA) & 0xFFu);
+      }
+      Out->lb_status = St;
+      if (!TimedOut) {
+        Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
+                           ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
+        Out->loopback_ok = (LbRx[0] == 0xA5u && LbRx[1] == 0x5Au &&
+                            LbRx[2] == 0x12u && LbRx[3] == 0x34u) ? 1u : 2u;
+      }
+      for (i = 0; i < 12u; i++) {
+        Out->spi_regs[i] = (i == 7u) ? 0u : Rd32(Spi21, i * 4u);
+      }
+      Out->usi_ver = Rd32(Spi21, 0xC0u);
+      Out->usi_con = Rd32(Spi21, 0xC4u);
+      Out->usi_opt = Rd32(Spi21, 0xC8u);
+
+      Wr32(Spi21, S3C_CS_REG, S3C_CS_SIG_INACT);
+      Wr32(Spi21, S3C_CH_CFG, 0u);
+      Wr32(Spi21, S3C_PACKET_CNT, 0u);
+      MmUnmapIoSpace(Spi21, 0x1000);
+      MmUnmapIoSpace(Cmu, 0x4000);
+      return;
+    }
+
+    if (In->cs_mode == 14u || In->cs_mode == 17u) {
+      /* Google runtime_resume USI sequence on SPI20: I2C -> USI_CON=0 -> SPI */
+      if (Ext->UsiBase) {
+        Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_I2C);
+        KeStallExecutionProcessor(10);
+      }
+      Wr32(Ext->SpiBase, USI_CON, 0u);
+      KeStallExecutionProcessor(10);
+      if (Ext->UsiBase) {
+        Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+        KeStallExecutionProcessor(10);
+      }
+      Wr32(Ext->SpiBase, USI_OPTION, In->usi_opt);
+      KeStallExecutionProcessor(10);
+    }
+
+    SpiFlushFifo(Ext);
+
+    if (In->cs_mode == 15u || In->cs_mode == 17u) {
+      Wr32(Ext->SpiBase, S3C_CLK_CFG, 0x00000103u);
+    }
+
+    if (In->cs_mode == 17u) {
+      Mode |= (2u << 29) | (2u << 17);
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, Mode);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 1u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 1u);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, 0x34125AA5u);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+
+      St = 0u;
+      for (Spin = 0; Spin < 5000u; Spin++) {
+        St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+        if (S3C_RX_FIFO_LVL(St) > 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      Out->lb_status = St;
+      if (S3C_RX_FIFO_LVL(St) > 0u) {
+        ULONG RxW = Rd32(Ext->SpiBase, S3C_SPI_RX_DATA);
+        Out->loopback_rx = RxW;
+        Out->loopback_ok = (RxW == 0x34125AA5u) ? 1u : 2u;
+      }
+    } else {
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, Mode);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      for (i = 0; i < 4u; i++) Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+
+      for (i = 0; i < 4u; i++) {
+        St = 0u;
+        for (Spin = 0; Spin < 5000u; Spin++) {
+          St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+          if (S3C_RX_FIFO_LVL(St) > 0u) break;
+          KeStallExecutionProcessor(1);
+        }
+        if (S3C_RX_FIFO_LVL(St) == 0u) { TimedOut = TRUE; break; }
+        LbRx[i] = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
+      }
+      Out->lb_status = St;
+      if (!TimedOut) {
+        Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
+                           ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
+        Out->loopback_ok = (LbRx[0] == 0xA5u && LbRx[1] == 0x5Au &&
+                            LbRx[2] == 0x12u && LbRx[3] == 0x34u) ? 1u : 2u;
+      }
+    }
+
+    for (i = 0; i < 12u; i++) {
+      Out->spi_regs[i] = (i == 7u) ? 0u : Rd32(Ext->SpiBase, i * 4u);
+    }
+    Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+    Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+    Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+
+    if (In->cs_mode == 15u || In->cs_mode == 17u) {
+      Wr32(Ext->SpiBase, S3C_CLK_CFG, 0u);
+    }
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+    SpiFlushFifo(Ext);
+    return;
+  }
+
+  if (In->cs_mode == 18u || In->cs_mode == 19u) {
+    /* Decisive SPI12 (0x10CC0000, PERIC1) test: 18=no pinmux, 19=gpp21[4..7] fn=2 */
+    PHYSICAL_ADDRESS CmuPa, SysPa, Spi12Pa;
+    PUCHAR CmuP1, SysP1, Spi12;
+    ULONG OrigCon = 0u;
+    ULONG Loops;
+
+    CmuPa.QuadPart = 0x10C00000ULL;
+    SysPa.QuadPart = 0x10C21000ULL;
+    Spi12Pa.QuadPart = 0x10CC0000ULL;
+    CmuP1 = (PUCHAR)MmMapIoSpace(CmuPa, 0x4000, MmNonCached);
+    SysP1 = (PUCHAR)MmMapIoSpace(SysPa, 0x1000, MmNonCached);
+    Spi12 = (PUCHAR)MmMapIoSpace(Spi12Pa, 0x1000, MmNonCached);
+    if (!CmuP1 || !SysP1 || !Spi12) {
+      if (CmuP1) MmUnmapIoSpace(CmuP1, 0x4000);
+      if (SysP1) MmUnmapIoSpace(SysP1, 0x1000);
+      if (Spi12) MmUnmapIoSpace(Spi12, 0x1000);
+      Out->loopback_ok = 0xEEu;
+      return;
+    }
+
+    /* Ungate ONLY verified USI12_PERIC1 offsets from cmucal-sfr.c */
+    Wr32(CmuP1, 0x2054u, 0u);   /* PCLK */
+    Wr32(CmuP1, 0x2050u, 0u);   /* IPCLK */
+    Wr32(CmuP1, 0x2098u, 0u);   /* RSTNSYNC */
+    Wr32(CmuP1, 0x3044u, 0x6u); /* QCH, CLOCK_REQ=1 */
+    Wr32(CmuP1, 0x0650u, 0u);   /* PLL_CON0_MUX_CLKCMU_PERIC1_USI12_USI_USER, MUX_SEL=0 */
+    for (Spin = 0; Spin < 1000u; Spin++) {
+      if ((Rd32(CmuP1, 0x0650u) & (1u << 16)) == 0u) break;
+      KeStallExecutionProcessor(1);
+    }
+    Wr32(CmuP1, 0x1814u, 0u);   /* DIV = 0 */
+    for (Spin = 0; Spin < 1000u; Spin++) {
+      if ((Rd32(CmuP1, 0x1814u) & (1u << 16)) == 0u) break;
+      KeStallExecutionProcessor(1);
+    }
+    KeStallExecutionProcessor(20);
+    Out->cmu_mux      = Rd32(CmuP1, 0x0650u);
+    Out->cmu_div      = Rd32(CmuP1, 0x1814u);
+    Out->cmu_qch      = Rd32(CmuP1, 0x3044u);
+    Out->cmu_ipclk    = Rd32(CmuP1, 0x2050u);
+    Out->cmu_pclk     = Rd32(CmuP1, 0x2054u);
+    Out->cmu_rstnsync = Rd32(CmuP1, 0x2098u);
+
+    if (In->cs_mode == 19u && Ext->PinPBase) {
+      OrigCon = Rd32(Ext->PinPBase, 0x40u);
+      Wr32(Ext->PinPBase, 0x40u, (OrigCon & 0x0000FFFFu) | 0x22220000u);
+      KeStallExecutionProcessor(10);
+    }
+
+    /* Select SPI mode on USI12_PERIC1 (SysP1 + 0x10) */
+    Wr32(SysP1, 0x10u, USI_SW_CONF_I2C);
+    KeStallExecutionProcessor(10);
+    Wr32(Spi12, USI_CON, 0u);
+    KeStallExecutionProcessor(10);
+    Wr32(SysP1, 0x10u, USI_SW_CONF_SPI);
+    KeStallExecutionProcessor(10);
+    Wr32(Spi12, USI_OPTION, In->usi_opt);
+    KeStallExecutionProcessor(10);
+
+    /* Flush SPI12 */
+    Wr32(Spi12, S3C_CH_CFG, S3C_CH_SW_RST);
+    for (Loops = 0; Loops < 1000u; Loops++) {
+      if (S3C_TX_FIFO_LVL(Rd32(Spi12, S3C_SPI_STATUS)) == 0u) break;
+      KeStallExecutionProcessor(1);
+    }
+    Wr32(Spi12, S3C_CH_CFG, 0u);
+
+    /* 4-byte self-loopback on SPI12 */
+    Wr32(Spi12, S3C_MODE_CFG, S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK);
+    Wr32(Spi12, S3C_PACKET_CNT, 0u);
+    Wr32(Spi12, S3C_PACKET_CNT, 4u);
+    Wr32(Spi12, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+    Wr32(Spi12, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+    for (i = 0; i < 4u; i++) Wr32(Spi12, S3C_SPI_TX_DATA, LbTx[i]);
+    Wr32(Spi12, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+
+    for (i = 0; i < 4u; i++) {
+      St = 0u;
+      for (Spin = 0; Spin < 5000u; Spin++) {
+        St = Rd32(Spi12, S3C_SPI_STATUS);
+        if (S3C_RX_FIFO_LVL(St) > 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      if (S3C_RX_FIFO_LVL(St) == 0u) { TimedOut = TRUE; break; }
+      LbRx[i] = (UCHAR)(Rd32(Spi12, S3C_SPI_RX_DATA) & 0xFFu);
+    }
+    Out->lb_status = St;
+    if (!TimedOut) {
+      Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
+                         ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
+      Out->loopback_ok = (LbRx[0] == 0xA5u && LbRx[1] == 0x5Au &&
+                          LbRx[2] == 0x12u && LbRx[3] == 0x34u) ? 1u : 2u;
+    }
+    for (i = 0; i < 12u; i++) {
+      Out->spi_regs[i] = (i == 7u) ? 0u : Rd32(Spi12, i * 4u);
+    }
+    Out->usi_ver = Rd32(Spi12, 0xC0u);
+    Out->usi_con = Rd32(Spi12, 0xC4u);
+    Out->usi_opt = Rd32(Spi12, 0xC8u);
+
+    Wr32(Spi12, S3C_CS_REG, S3C_CS_SIG_INACT);
+    Wr32(Spi12, S3C_CH_CFG, 0u);
+    Wr32(Spi12, S3C_PACKET_CNT, 0u);
+    if (In->cs_mode == 19u && Ext->PinPBase) {
+      Wr32(Ext->PinPBase, 0x40u, OrigCon);
+    }
+    MmUnmapIoSpace(Spi12, 0x1000);
+    MmUnmapIoSpace(SysP1, 0x1000);
+    MmUnmapIoSpace(CmuP1, 0x4000);
+    return;
+  }
+
+  if (In->cs_mode >= 20u && In->cs_mode <= 23u) {
+    if (In->cs_mode == 22u) {
+      /* Writable bit probe of USI_OPTION, USI_CON, CS_REG, and CH_CFG across USI_OPTION 0..7 */
+      static const ULONG Opts[6] = { 0u, 1u, 2u, 3u, 4u, 7u };
+      Wr32(Ext->SpiBase, USI_OPTION, 0xFFu);
+      Out->spi_regs[0] = Rd32(Ext->SpiBase, USI_OPTION);
+      Wr32(Ext->SpiBase, USI_OPTION, 2u);
+      Wr32(Ext->SpiBase, USI_CON, 0xFFu);
+      Out->spi_regs[1] = Rd32(Ext->SpiBase, USI_CON);
+      Wr32(Ext->SpiBase, USI_CON, 0u);
+      for (i = 0; i < 6u; i++) {
+        Wr32(Ext->SpiBase, USI_OPTION, Opts[i]);
+        KeStallExecutionProcessor(5);
+        Wr32(Ext->SpiBase, S3C_CH_CFG, 0u);
+        Out->spi_regs[2u + i] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      }
+      Wr32(Ext->SpiBase, USI_OPTION, 2u);
+      Wr32(Ext->SpiBase, S3C_CS_REG, 0xFFu);
+      Out->spi_regs[8] = Rd32(Ext->SpiBase, S3C_CS_REG);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+      if (Ext->UsiBase) {
+        Wr32(Ext->SpiBase, USI_CON, 1u);
+        Wr32(Ext->UsiBase, ZUMA_USI_OFF, 0u);
+        KeStallExecutionProcessor(5);
+        Out->spi_regs[9] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+        Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+        KeStallExecutionProcessor(5);
+        Out->spi_regs[10] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+        Wr32(Ext->SpiBase, USI_CON, 0u);
+        KeStallExecutionProcessor(5);
+        Wr32(Ext->SpiBase, S3C_CH_CFG, 0u);
+        Out->spi_regs[11] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      }
+      Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+      Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+      Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+      Out->loopback_ok = 99u;
+      return;
+    }
+
+    if (In->cs_mode == 23u) {
+      /* Measure exact ipclk frequency on USI2_HSI0 via UART loopback (UBRDIV=1 vs 100) */
+      Wr32(Ext->SpiBase, USI_CON, 1u);
+      KeStallExecutionProcessor(10);
+      if (Ext->UsiBase) {
+        Wr32(Ext->UsiBase, ZUMA_USI_OFF, 0x1u);
+        KeStallExecutionProcessor(5);
+      }
+      Wr32(Ext->SpiBase, USI_CON, 0u);
+      Wr32(Ext->SpiBase, USI_OPTION, 2u);
+      KeStallExecutionProcessor(10);
+
+      Wr32(Ext->SpiBase, 0x00u, 0x03u); /* ULCON 8N1 */
+      Wr32(Ext->SpiBase, 0x08u, 0x06u); /* UFCON reset */
+      Wr32(Ext->SpiBase, 0x2Cu, 0x00u); /* UFRACVAL */
+      Wr32(Ext->SpiBase, 0x04u, 0x25u); /* UCON loopback */
+      KeStallExecutionProcessor(5);
+
+      /* Test 1: UBRDIV = 1 */
+      Wr32(Ext->SpiBase, 0x28u, 1u);
+      Wr32(Ext->SpiBase, 0x20u, 0x5Au);
+      for (Spin = 0; Spin < 5000u; Spin++) {
+        St = Rd32(Ext->SpiBase, 0x10u);
+        if ((St & 1u) != 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      Out->spi_regs[0] = Spin;
+      Out->spi_regs[2] = (St & 1u) ? (Rd32(Ext->SpiBase, 0x24u) & 0xFFu) : 0xFFFFu;
+
+      /* Test 2: UBRDIV = 100 */
+      Wr32(Ext->SpiBase, 0x28u, 100u);
+      Wr32(Ext->SpiBase, 0x20u, 0xA5u);
+      for (Spin = 0; Spin < 20000u; Spin++) {
+        St = Rd32(Ext->SpiBase, 0x10u);
+        if ((St & 1u) != 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      Out->spi_regs[1] = Spin;
+      Out->spi_regs[3] = (St & 1u) ? (Rd32(Ext->SpiBase, 0x24u) & 0xFFu) : 0xFFFFu;
+      Out->lb_status = St;
+      Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+      Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+      Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+
+      /* Restore SPI mode */
+      Wr32(Ext->SpiBase, USI_CON, 1u);
+      KeStallExecutionProcessor(10);
+      if (Ext->UsiBase) {
+        Wr32(Ext->UsiBase, ZUMA_USI_OFF, USI_SW_CONF_SPI);
+        KeStallExecutionProcessor(5);
+      }
+      Wr32(Ext->SpiBase, USI_CON, 0u);
+      Wr32(Ext->SpiBase, USI_OPTION, 2u);
+      Out->loopback_ok = (Out->spi_regs[2] == 0x5Au && Out->spi_regs[3] == 0xA5u) ? 1u : 0u;
+      return;
+    }
+
+    SpiFlushFifo(Ext);
+    if (In->cs_mode == 20u) {
+      /* Enable CH_CFG + CS_REG FIRST, then push TX_DATA */
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+      Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+      for (i = 0; i < 4u; i++) Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
+    } else {
+      /* cs_mode == 21: Non-zero TX_RDY_LVL/RX_RDY_LVL + PACKET_CNT after CH_CFG */
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | (1u << 11) | (1u << 5) | S3C_MODE_LOOPBACK);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT | S3C_CS_NSC_CNT_2 | S3C_CS_AUTO);
+      for (i = 0; i < 4u; i++) Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[i]);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+    }
+
+    for (i = 0; i < 4u; i++) {
+      St = 0u;
+      for (Spin = 0; Spin < 5000u; Spin++) {
+        St = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+        if (S3C_RX_FIFO_LVL(St) > 0u) break;
+        KeStallExecutionProcessor(1);
+      }
+      if (S3C_RX_FIFO_LVL(St) == 0u) { TimedOut = TRUE; break; }
+      LbRx[i] = (UCHAR)(Rd32(Ext->SpiBase, S3C_SPI_RX_DATA) & 0xFFu);
+    }
+    Out->lb_status = St;
+    if (!TimedOut) {
+      Out->loopback_rx = (ULONG)LbRx[0] | ((ULONG)LbRx[1] << 8) |
+                         ((ULONG)LbRx[2] << 16) | ((ULONG)LbRx[3] << 24);
+      Out->loopback_ok = (LbRx[0] == 0xA5u && LbRx[1] == 0x5Au &&
+                          LbRx[2] == 0x12u && LbRx[3] == 0x34u) ? 1u : 2u;
+    }
+    for (i = 0; i < 12u; i++) {
+      Out->spi_regs[i] = (i == 7u) ? 0u : Rd32(Ext->SpiBase, i * 4u);
+    }
+    Out->usi_ver = Rd32(Ext->SpiBase, 0xC0u);
+    Out->usi_con = Rd32(Ext->SpiBase, 0xC4u);
+    Out->usi_opt = Rd32(Ext->SpiBase, 0xC8u);
+    Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+    SpiFlushFifo(Ext);
+    return;
+  }
 
   SpiFlushFifo(Ext);
   Wr32(Ext->SpiBase, S3C_MODE_CFG,
@@ -1190,6 +1758,65 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
     } else {
       St = STATUS_BUFFER_TOO_SMALL;
     }
+  } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_DUMP_SPI) {
+    if (!Ext->SpiBase) {
+      St = STATUS_DEVICE_NOT_READY;
+    } else if (Sp->Parameters.DeviceIoControl.OutputBufferLength >= 64u * sizeof(ULONG) &&
+               Irp->AssociatedIrp.SystemBuffer != NULL) {
+      ULONG *Out = (ULONG *)Irp->AssociatedIrp.SystemBuffer;
+      ULONG idx;
+      const UCHAR LbTx[4] = { 0xA5u, 0x5Au, 0x12u, 0x34u };
+      RtlZeroMemory(Out, 64u * sizeof(ULONG));
+      /* Verified-safe offsets ONLY: SPI 0x00..0x2C, USI 0xC0..0xC8, SYSREG 0x1102101C */
+      for (idx = 0; idx < 12u; idx++) {
+        Out[idx] = (idx == 7u) ? 0u : Rd32(Ext->SpiBase, idx * 4u);
+      }
+      Out[16] = Rd32(Ext->SpiBase, 0xC0u);
+      Out[17] = Rd32(Ext->SpiBase, 0xC4u);
+      Out[18] = Rd32(Ext->SpiBase, 0xC8u);
+      Out[28] = Ext->UsiBase ? Rd32(Ext->UsiBase, ZUMA_USI_OFF) : 0u;
+      /* CH_CFG bit-writability probe */
+      Wr32(Ext->SpiBase, USI_CON, 1u);
+      KeStallExecutionProcessor(10);
+      Out[44] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, USI_CON, 0u);
+      KeStallExecutionProcessor(10);
+      Out[45] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0x00u);
+      Out[46] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0x10u);
+      Out[47] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0x0Cu);
+      Out[48] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0x40u);
+      Out[49] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0xCFu);
+      Out[50] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, 0x00u);
+      Out[51] = Rd32(Ext->SpiBase, S3C_CH_CFG);
+      /* Step-by-step TX FIFO level probe (4 bytes in loopback) */
+      SpiFlushFifo(Ext);
+      Wr32(Ext->SpiBase, S3C_MODE_CFG, S3C_MODE_TRAILCNT | S3C_MODE_LOOPBACK);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 0u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, 4u);
+      Wr32(Ext->SpiBase, S3C_PACKET_CNT, S3C_PACKET_CNT_EN | 4u);
+      for (idx = 0; idx < 4u; idx++) {
+        Wr32(Ext->SpiBase, S3C_SPI_TX_DATA, LbTx[idx]);
+      }
+      Out[52] = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+      Wr32(Ext->SpiBase, S3C_CH_CFG, S3C_CH_TX_ON | S3C_CH_RX_ON);
+      KeStallExecutionProcessor(5);
+      Out[53] = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+      Wr32(Ext->SpiBase, S3C_CS_REG, 0u);
+      KeStallExecutionProcessor(50);
+      Out[54] = Rd32(Ext->SpiBase, S3C_SPI_STATUS);
+      Wr32(Ext->SpiBase, S3C_CS_REG, S3C_CS_SIG_INACT);
+      SpiFlushFifo(Ext);
+      St = STATUS_SUCCESS;
+      Info = 64u * sizeof(ULONG);
+    } else {
+      St = STATUS_BUFFER_TOO_SMALL;
+    }
   } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_DUMP_ACPM) {
     ULONG BaseOff = Ext->Status.acpm_chans_off;
     if (!Ext->SramBase || BaseOff == 0 || BaseOff + 64u * sizeof(ULONG) > ZUMA_ACPM_SRAM_SIZE) {
@@ -1203,20 +1830,6 @@ static NTSTATUS DispatchDeviceControl(PDEVICE_OBJECT Dev, PIRP Irp) {
       }
       St = STATUS_SUCCESS;
       Info = 64u * sizeof(ULONG);
-    } else {
-      St = STATUS_BUFFER_TOO_SMALL;
-    }
-  } else if (Sp->Parameters.DeviceIoControl.IoControlCode == IOCTL_ZUMATOUCH_SPI_TEST) {
-    if (!Ext->SpiBase) {
-      St = STATUS_DEVICE_NOT_READY;
-    } else if (Sp->Parameters.DeviceIoControl.InputBufferLength >= sizeof(ZUMA_SPI_TEST_IN) &&
-               Sp->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(ZUMA_SPI_TEST_OUT) &&
-               Irp->AssociatedIrp.SystemBuffer != NULL) {
-      ZUMA_SPI_TEST_IN TestIn;
-      RtlCopyMemory(&TestIn, Irp->AssociatedIrp.SystemBuffer, sizeof(TestIn));
-      RunSpiTest(Ext, &TestIn, (ZUMA_SPI_TEST_OUT *)Irp->AssociatedIrp.SystemBuffer);
-      St = STATUS_SUCCESS;
-      Info = sizeof(ZUMA_SPI_TEST_OUT);
     } else {
       St = STATUS_BUFFER_TOO_SMALL;
     }
