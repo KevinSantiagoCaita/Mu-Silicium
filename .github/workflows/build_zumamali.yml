@@ -21,28 +21,22 @@ jobs:
         shell: pwsh
         run: |
           $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
-          $wdfLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "kmdf\\arm64" } | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $wdfLib) {
-            Write-Host "WDK KMDF arm64 libs not found, installing via choco..."
+          $ntosLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "ntoskrnl.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $ntosLib) {
+            Write-Host "WDK km arm64 libs not found, installing via choco..."
             choco install windowsdriverkit11 -y --no-progress
           }
-          $wdfLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "kmdf\\arm64" } | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $wdfLib) {
-            Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_.FullName }
-            throw "WdfDriverEntry.lib for kmdf\arm64 still missing after WDK install!"
+          $ntosLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "ntoskrnl.lib" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $ntosLib) {
+            throw "ntoskrnl.lib for km\arm64 still missing after WDK install!"
           }
-          Write-Host "Found WDK KMDF arm64 lib: $($wdfLib.FullName)"
+          Write-Host "Found WDK km arm64 lib: $($ntosLib.FullName)"
 
-      - name: Build and test-sign ZumaMali.sys (ARM64)
+      - name: Build and test-sign ZumaMali.sys (ARM64 pure WDM)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
-          $wdfLib = Get-ChildItem -Path "$kitRoot\Lib" -Filter "WdfDriverEntry.lib" -Recurse | Where-Object { $_.FullName -match "kmdf\\arm64" } | Sort-Object FullName -Descending | Select-Object -First 1
-          # e.g. ...\Lib\wdf\kmdf\arm64\1.33\WdfDriverEntry.lib
-          $wdfLibDir = $wdfLib.DirectoryName
-          $kmdfVer = $wdfLib.Directory.Name
-          $wdfIncDir = "$kitRoot\Include\wdf\kmdf\$kmdfVer"
 
           $ntddk = Get-ChildItem -Path "$kitRoot\Include" -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
           $sdkVer = $ntddk.Directory.Parent.Name
@@ -50,13 +44,11 @@ jobs:
           $spec = Get-ChildItem -Path "$kitRoot\Include" -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Sort-Object FullName -Descending | Select-Object -First 1
           $sharedIncDir = $spec.DirectoryName
           $kmLibDir = "$kitRoot\Lib\$sdkVer\km\arm64"
-          Write-Host "sharedInc=$sharedIncDir"
 
-          Write-Host "SDK=$sdkVer KMDF=$kmdfVer"
+          Write-Host "SDK=$sdkVer"
           Write-Host "kmInc=$kmIncDir"
-          Write-Host "wdfInc=$wdfIncDir"
+          Write-Host "sharedInc=$sharedIncDir"
           Write-Host "kmLib=$kmLibDir"
-          Write-Host "wdfLib=$wdfLibDir"
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
@@ -68,23 +60,21 @@ jobs:
           $msvcIncDir = Join-Path $cl.Directory.Parent.Parent.Parent.FullName "include"
           $kmCrtIncDir = "$kmIncDir\crt"
           Write-Host "cl=$($cl.FullName)"
-          Write-Host "msvcInc=$msvcIncDir"
 
           $outDir = "out_zumamali"
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
           & $cl.FullName /nologo /c /O2 /Zi /W3 /wd4324 /GS- /kernel /TC /D_ARM64_ /D_WIN64 /DDBG=0 `
-            /D_KMDF_MAJOR_VERSION=1 "/D_KMDF_MINOR_VERSION=$($kmdfVer.Split('.')[1])" `
-            "/I$kmIncDir" "/I$kmCrtIncDir" "/I$sharedIncDir" "/I$wdfIncDir" "/I$msvcIncDir" `
+            "/I$kmIncDir" "/I$kmCrtIncDir" "/I$sharedIncDir" "/I$msvcIncDir" `
             "/Fo$outDir\ZumaMali.obj" "/Fd$outDir\ZumaMali.pdb" `
             "Drivers\ZumaMali\ZumaMali.c"
           if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
 
-          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:FxDriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF `
-            "/LIBPATH:$kmLibDir" "/LIBPATH:$wdfLibDir" `
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:DriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF `
+            "/LIBPATH:$kmLibDir" `
             "/OUT:$outDir\ZumaMali.sys" `
             "$outDir\ZumaMali.obj" `
-            WdfDriverEntry.lib WdfLdr.lib ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib
+            ntoskrnl.lib hal.lib BufferOverflowFastFailK.lib
           if ($LASTEXITCODE -ne 0) { throw "link.exe failed" }
 
           Copy-Item "Drivers\ZumaMali\ZumaMali.inf" "$outDir\ZumaMali.inf"

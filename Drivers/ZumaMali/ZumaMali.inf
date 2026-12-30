@@ -1,5 +1,5 @@
 ;
-; ZumaMali.inf - Google Tensor G3 Mali-G715 CSF bring-up driver (ARM64)
+; ZumaMali.inf - Google Tensor G3 Mali-G715 CSF bring-up driver (ARM64, pure WDM)
 ;
 
 [Version]
@@ -8,7 +8,7 @@ Class       = System
 ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
 Provider    = %ManufacturerName%
 CatalogFile = ZumaMali.cat
-DriverVer   = 12/30/2026,1.0.0.0
+DriverVer   = 12/30/2026,1.1.0.0
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -39,18 +39,12 @@ AddService = ZumaMali,%SPSVCINST_ASSOCSERVICE%, ZumaMali_Service_Inst
 DisplayName    = %ZumaMali.SVCDESC%
 ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
 StartType      = 3               ; SERVICE_DEMAND_START
-ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ErrorControl   = 0               ; SERVICE_ERROR_IGNORE
 ServiceBinary  = %13%\ZumaMali.sys
-
-[ZumaMali_Device.NT.Wdf]
-KmdfService = ZumaMali, ZumaMali_wdfsect
-
-[ZumaMali_wdfsect]
-KmdfLibraryVersion = 1.33
 
 [Strings]
 SPSVCINST_ASSOCSERVICE = 0x00000002
 ManufacturerName       = "Mu-Silicium (Zuma)"
 DiskName               = "ZumaMali Installation Disk"
 ZumaMali.DeviceDesc    = "Google Tensor G3 Mali-G715 CSF (Bring-up)"
-ZumaMali.SVCDESC       = "ZumaMali KMDF Bring-up Driver"
+ZumaMali.SVCDESC       = "ZumaMali WDM Bring-up Probe Driver"
