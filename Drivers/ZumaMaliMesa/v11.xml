@@ -936,6 +936,24 @@
     <value name="Defer Immediate" value="0" />
     <value name="Defer Indirect" value="1" />
   </enum>
+  <enum name="VRS Draw Rate">
+    <value name="1x1" value="0" />
+    <value name="1x2" value="1" />
+    <value name="1x4" value="2" />
+    <value name="2x1" value="4" />
+    <value name="2x2" value="5" />
+    <value name="2x4" value="6" />
+    <value name="4x1" value="8" />
+    <value name="4x2" value="9" />
+    <value name="4x4" value="10" />
+  </enum>
+  <enum name="VRS Combiner">
+    <value name="Keep" value="0" />
+    <value name="Replace" value="1" />
+    <value name="Min" value="2" />
+    <value name="Max" value="3" />
+    <value name="Mul" value="4" />
+  </enum>
   <struct name="CS Base" size="2">
     <field name="Data" size="56" start="0" type="hex" />
     <field name="Opcode" size="8" start="56" type="CS Opcode" />
