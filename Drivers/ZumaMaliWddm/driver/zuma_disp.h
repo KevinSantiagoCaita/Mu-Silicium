@@ -18,9 +18,9 @@ struct _GPU_DEVICE;
 #define ZUMA_DISP_FALLBACK_W      1080u
 #define ZUMA_DISP_FALLBACK_H      2400u
 #define ZUMA_DISP_FALLBACK_PITCH  (ZUMA_DISP_FALLBACK_W * 4u)
-#define ZUMA_DISP_REFRESH_HZ      60u
-#define ZUMA_DISP_VSYNC_100NS     (-166667LL)  /* 16.6667 ms relative due time */
-#define ZUMA_DISP_VSYNC_MS        166667LL     /* 100 ns units for ExSetTimer period */
+#define ZUMA_DISP_REFRESH_HZ      120u
+#define ZUMA_DISP_VSYNC_100NS     (-83333LL)   /* 8.3333 ms relative due time */
+#define ZUMA_DISP_VSYNC_MS        83333LL      /* 100 ns units for ExSetTimer period */
 
 typedef struct _ZUMA_DISP_SLOT {
   ULONG64 OffsetBytes;
