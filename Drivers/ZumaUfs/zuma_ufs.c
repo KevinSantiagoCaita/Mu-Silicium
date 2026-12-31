@@ -524,36 +524,17 @@ UfsHwFindAdapter(
         return SP_RETURN_ERROR;
     }
 
-    /* Allocate 1024B UTRL + 4096B UCD + 512KB bounce buffer in one non-cached block */
+    /* Allocate 1024B UTRL + 4096B UCD + 512KB bounce buffer in one contiguous DMA block */
     DmaOffsetUcd = 4096U;
     DmaOffsetBounce = 8192U;
     Ext->DmaSize = DmaOffsetBounce + UFS_MAX_TRANSFER_BYTES;
 
-    {
-        PHYSICAL_ADDRESS LoAddr;
-        PHYSICAL_ADDRESS HiAddr;
-        PHYSICAL_ADDRESS BoundAddr;
-        ULONG AllocSt;
-
-        LoAddr.QuadPart = 0;
-        HiAddr.QuadPart = 0xFFFFFFFFULL;
-        BoundAddr.QuadPart = 4096;
-
-        AllocSt = StorPortAllocateContiguousMemorySpecifyCacheNode(
-            Ext,
-            Ext->DmaSize,
-            LoAddr,
-            HiAddr,
-            BoundAddr,
-            MmNonCached,
-            MM_ANY_NODE_OK,
-            &Ext->DmaVa);
-        UfsRegSetDword(L"AllocSt", AllocSt);
-        if (AllocSt != STOR_STATUS_SUCCESS || Ext->DmaVa == NULL) {
-            UfsRegSetDword(L"Stage", 0xE3);
-            ZU_LOG("Failed to allocate %u-byte DMA buffer below 4GB (st=0x%x)", Ext->DmaSize, AllocSt);
-            return SP_RETURN_ERROR;
-        }
+    Ext->DmaVa = StorPortGetUncachedExtension(Ext, ConfigInfo, Ext->DmaSize);
+    UfsRegSetDword(L"AllocSt", (Ext->DmaVa != NULL) ? 0U : 0xE301U);
+    if (Ext->DmaVa == NULL) {
+        UfsRegSetDword(L"Stage", 0xE3);
+        ZU_LOG("StorPortGetUncachedExtension(%u) failed", Ext->DmaSize);
+        return SP_RETURN_ERROR;
     }
 
     RtlZeroMemory(Ext->DmaVa, Ext->DmaSize);
