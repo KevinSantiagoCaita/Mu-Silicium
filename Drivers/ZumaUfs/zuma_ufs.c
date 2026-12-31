@@ -190,6 +190,16 @@ typedef struct _ZUMA_UFS_EXT {
     ULONG                   LastScsi;
     ULONG                   LastDbr;
     ULONG                   LastSrbStatus;
+    ULONG                   InitUtrlBa;
+    ULONG                   InitUtrlBaU;
+    ULONG                   InitUtrlRsr;
+    ULONG                   InitUtrlDbr;
+    ULONG                   InitAh8;
+    ULONG                   DmaPaHi;
+    ULONG                   UtrlBaRb;
+    ULONG                   UtrlBaURb;
+    ULONG                   UtrlRsrRb;
+    ULONG                   UtrlDbrRb;
     BOOLEAN                 UsedMmMap;
     PVOID                   WorkItem;
     LONG                    FlushQueued;
@@ -233,6 +243,16 @@ UfsFlushTelemetry(_In_ PZUMA_UFS_EXT Ext)
     UfsRegSetDword(L"ReadsOk", Ext->ReadsOk);
     UfsRegSetDword(L"ReadErrors", Ext->ReadErrors);
     UfsRegSetDword(L"WritesBlocked", Ext->WritesBlocked);
+    UfsRegSetDword(L"InitUtrlBa", Ext->InitUtrlBa);
+    UfsRegSetDword(L"InitUtrlBaU", Ext->InitUtrlBaU);
+    UfsRegSetDword(L"InitUtrlRsr", Ext->InitUtrlRsr);
+    UfsRegSetDword(L"InitUtrlDbr", Ext->InitUtrlDbr);
+    UfsRegSetDword(L"InitAh8", Ext->InitAh8);
+    UfsRegSetDword(L"DmaPaHi", Ext->DmaPaHi);
+    UfsRegSetDword(L"UtrlBaRb", Ext->UtrlBaRb);
+    UfsRegSetDword(L"UtrlBaURb", Ext->UtrlBaURb);
+    UfsRegSetDword(L"UtrlRsrRb", Ext->UtrlRsrRb);
+    UfsRegSetDword(L"UtrlDbrRb", Ext->UtrlDbrRb);
 }
 
 static VOID
@@ -638,12 +658,12 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)DeviceExtension;
 
     /* Record ABL's pre-existing standard UFSHCI state before modifying UTRLBA. */
-    UfsRegSetDword(L"InitUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
-    UfsRegSetDword(L"InitUtrlBaU", UfsRead32(Ext, UFSHCI_REG_UTRLBAU));
-    UfsRegSetDword(L"InitUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
-    UfsRegSetDword(L"InitUtrlDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
-    UfsRegSetDword(L"InitAh8", UfsRead32(Ext, 0x18U));
-    UfsRegSetDword(L"DmaPaHi", (ULONG)(Ext->DmaPa.QuadPart >> 32));
+    Ext->InitUtrlBa  = UfsRead32(Ext, UFSHCI_REG_UTRLBA);
+    Ext->InitUtrlBaU = UfsRead32(Ext, UFSHCI_REG_UTRLBAU);
+    Ext->InitUtrlRsr = UfsRead32(Ext, UFSHCI_REG_UTRLRSR);
+    Ext->InitUtrlDbr = UfsRead32(Ext, UFSHCI_REG_UTRLDBR);
+    Ext->InitAh8     = UfsRead32(Ext, 0x18U);
+    Ext->DmaPaHi     = (ULONG)(Ext->DmaPa.QuadPart >> 32);
 
     /* Keep polling-only for v1: mask UFS interrupts and clear stale status bits. */
     UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
@@ -652,7 +672,7 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     /* Point UTRL to our DMA buffer without resetting the controller or link. */
     UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
     UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
-    UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
+    UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->DmaPa.QuadPart >> 32));
     KeMemoryBarrier();
     UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
 
@@ -662,13 +682,11 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     if (Ext->WorkItem == NULL) {
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
-    UfsRegSetDword(L"UtrlBaRb", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
-    UfsRegSetDword(L"UtrlBaURb", UfsRead32(Ext, UFSHCI_REG_UTRLBAU));
-    UfsRegSetDword(L"UtrlRsrRb", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
-    UfsRegSetDword(L"UtrlDbrRb", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
-    UfsRegSetDword(L"InitHcs", Ext->Hcs);
-    UfsRegSetDword(L"HwReady", Ext->HwReady ? 1U : 0U);
-    UfsRegSetDword(L"Stage", Ext->HwReady ? 4 : 0xE5);
+    Ext->UtrlBaRb  = UfsRead32(Ext, UFSHCI_REG_UTRLBA);
+    Ext->UtrlBaURb = UfsRead32(Ext, UFSHCI_REG_UTRLBAU);
+    Ext->UtrlRsrRb = UfsRead32(Ext, UFSHCI_REG_UTRLRSR);
+    Ext->UtrlDbrRb = UfsRead32(Ext, UFSHCI_REG_UTRLDBR);
+    UfsScheduleTelemetry(Ext);
 
     ZU_LOG("HwInitialize ready=%u HCS=0x%08x UTRLPA=0x%llx",
            Ext->HwReady ? 1U : 0U, Ext->Hcs, (ULONGLONG)Ext->UtrlPa.QuadPart);
