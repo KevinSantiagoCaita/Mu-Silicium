@@ -293,6 +293,34 @@ UfsWrite32(_In_ PZUMA_UFS_EXT Ext, _In_ ULONG Offset, _In_ ULONG Value)
 }
 
 static __inline VOID
+UfsZeroUncached(_Out_writes_bytes_(Length) PVOID Dest, _In_ ULONG Length)
+{
+    volatile ULONG *Ptr = (volatile ULONG *)Dest;
+    ULONG Words = Length / 4U;
+    ULONG i;
+    for (i = 0; i < Words; i++) {
+        Ptr[i] = 0U;
+    }
+    if ((Length & 3U) != 0U) {
+        volatile UCHAR *B = (volatile UCHAR *)(Ptr + Words);
+        for (i = 0; i < (Length & 3U); i++) {
+            B[i] = 0U;
+        }
+    }
+}
+
+static __inline VOID
+UfsCopyToUncached(_Out_writes_bytes_(Length) PVOID Dest, _In_reads_bytes_(Length) const VOID *Src, _In_ ULONG Length)
+{
+    volatile UCHAR *D = (volatile UCHAR *)Dest;
+    const UCHAR *S = (const UCHAR *)Src;
+    ULONG i;
+    for (i = 0; i < Length; i++) {
+        D[i] = S[i];
+    }
+}
+
+static __inline VOID
 WriteBe32(_Out_writes_(4) PUCHAR Dst, _In_ ULONG Value)
 {
     Dst[0] = (UCHAR)((Value >> 24) & 0xFF);
@@ -403,8 +431,8 @@ UfsExecuteReadOnlyCommand(
         return FALSE;
     }
 
-    RtlZeroMemory(Ucd, sizeof(*Ucd));
-    RtlZeroMemory(Utrd, sizeof(*Utrd));
+    UfsZeroUncached(Ucd, sizeof(*Ucd));
+    UfsZeroUncached(Utrd, sizeof(*Utrd));
 
     Tag = (UCHAR)((++Ext->TaskTag) & 0xFFU);
 
@@ -416,12 +444,12 @@ UfsExecuteReadOnlyCommand(
     WriteBe32(Ucd->Cmd.ExpectedDataLen, XferLen);
     if (Srb->CdbLength > 0) {
         ULONG CopyLen = (Srb->CdbLength <= 16) ? Srb->CdbLength : 16;
-        RtlCopyMemory(Ucd->Cmd.Cdb, Srb->Cdb, CopyLen);
+        UfsCopyToUncached(Ucd->Cmd.Cdb, Srb->Cdb, CopyLen);
     }
 
     if (DataIn) {
         ULONG Offset = 0;
-        RtlZeroMemory(Ext->BounceVa, XferLen);
+        UfsZeroUncached(Ext->BounceVa, XferLen);
         while (Offset < XferLen && PrdtCount < UFS_MAX_PRDT_ENTRIES) {
             ULONG Chunk = XferLen - Offset;
             ULONGLONG Pa;
@@ -659,7 +687,7 @@ UfsHwFindAdapter(
         return SP_RETURN_ERROR;
     }
 
-    RtlZeroMemory(Ext->DmaVa, Ext->DmaSize);
+    UfsZeroUncached(Ext->DmaVa, Ext->DmaSize);
     {
         PHYSICAL_ADDRESS Pa = MmGetPhysicalAddress(Ext->DmaVa);
         Ext->DmaPa.QuadPart = Pa.QuadPart;
@@ -726,8 +754,8 @@ UfsHwFindAdapter(
         KeMemoryBarrier();
 
         /* A) Zero-data TEST UNIT READY (0x00, PrdtLength = 0) to isolate UTRL vs PRDT */
-        RtlZeroMemory(Ucd, sizeof(*Ucd));
-        RtlZeroMemory(Utrd, sizeof(*Utrd));
+        UfsZeroUncached(Ucd, sizeof(*Ucd));
+        UfsZeroUncached(Utrd, sizeof(*Utrd));
         Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
         Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
         Ucd->Cmd.Lun = 0;
@@ -756,9 +784,9 @@ UfsHwFindAdapter(
         }
 
         /* B) 36-byte INQUIRY (0x12, PrdtLength = 1) */
-        RtlZeroMemory(Ucd, sizeof(*Ucd));
-        RtlZeroMemory(Utrd, sizeof(*Utrd));
-        RtlZeroMemory(B, 64);
+        UfsZeroUncached(Ucd, sizeof(*Ucd));
+        UfsZeroUncached(Utrd, sizeof(*Utrd));
+        UfsZeroUncached(B, 64);
         Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
         Ucd->Cmd.Flags = UPIU_CMD_FLAGS_READ;
         Ucd->Cmd.Lun = 0;
