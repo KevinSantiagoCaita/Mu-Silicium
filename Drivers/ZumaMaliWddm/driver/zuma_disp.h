@@ -59,6 +59,11 @@ typedef struct _ZUMA_DISP {
   PKTHREAD                  FlipThread;
   HANDLE                    FlipThreadHandle;
 
+  /* Connector-change queue: one pending MonitorStatusConnected entry */
+  volatile LONG             CchgPending;
+  volatile LONG             CchgPendingStatus;
+  volatile LONG             CchgNextId;
+
   /* 60 Hz VSync software timer */
   PEX_TIMER                 VsyncTimer;
   volatile LONG             VsyncEnabled;

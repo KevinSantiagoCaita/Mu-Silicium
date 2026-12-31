@@ -1057,6 +1057,42 @@ ZumaDispSetTimingsFromVidPn (_In_ CONST HANDLE hAdapter, IN_OUT_PDXGKARG_SETTIMI
   return STATUS_SUCCESS;
 }
 
+static NTSTATUS
+ZumaDispQueryConnectionChange (_In_ CONST HANDLE hAdapter, IN_PDXGKARG_QUERYCONNECTIONCHANGE pArgs)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+
+  if (Disp == NULL || pArgs == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (InterlockedExchange(&Disp->CchgPending, 0) == 0) {
+    return STATUS_ALREADY_COMPLETE;
+  }
+  RtlZeroMemory(&pArgs->ConnectionChange, sizeof(pArgs->ConnectionChange));
+  pArgs->ConnectionChange.ConnectionChangeId = (ULONGLONG)InterlockedIncrement(&Disp->CchgNextId);
+  pArgs->ConnectionChange.TargetId = ZUMA_DISP_CHILD_UID;
+  pArgs->ConnectionChange.ConnectionStatus =
+      (DXGK_CONNECTION_STATUS)InterlockedCompareExchange(&Disp->CchgPendingStatus, 0, 0);
+  pArgs->ConnectionChange.Reserved = 0;
+  pArgs->ConnectionChange.MonitorConnect.LinkTargetType = D3DKMDT_VOT_HDMI;
+#if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM3_0)
+  RtlZeroMemory(&pArgs->Usb4MonitorInfo, sizeof(pArgs->Usb4MonitorInfo));
+#endif
+  GpuLog('I', "zumadisp: QueryConnectionChange -> id %llu target %u status %u",
+         pArgs->ConnectionChange.ConnectionChangeId, ZUMA_DISP_CHILD_UID,
+         (ULONG)pArgs->ConnectionChange.ConnectionStatus);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispDisplayDetectControl (_In_ CONST HANDLE hAdapter, IN_CONST_PDXGKARG_DISPLAYDETECTCONTROL pArgs)
+{
+  UNREFERENCED_PARAMETER(hAdapter);
+  UNREFERENCED_PARAMETER(pArgs);
+  return STATUS_SUCCESS;
+}
+
 /* ---- SystemDisplay & PostDisplay Ownership ---- */
 
 static NTSTATUS
@@ -1156,9 +1192,8 @@ ZumaDispHookDdi (_Inout_ PDRIVER_INITIALIZATION_DATA Init)
   Init->DxgkDdiGetMultiPlaneOverlayCaps = ZumaDispGetMultiPlaneOverlayCaps;
   Init->DxgkDdiCheckMultiPlaneOverlaySupport3 = ZumaDispCheckMultiPlaneOverlaySupport3;
   Init->DxgkDdiSetTimingsFromVidPn = ZumaDispSetTimingsFromVidPn;
-  /* Leave DxgkDdiQueryConnectionChange / DxgkDdiDisplayDetectControl NULL:
-     without DxgkCbIndicateConnectorChange notifications dxgkrnl would never
-     poll QueryChildStatus and would treat the panel as disconnected. */
+  Init->DxgkDdiQueryConnectionChange = ZumaDispQueryConnectionChange;
+  Init->DxgkDdiDisplayDetectControl = ZumaDispDisplayDetectControl;
   GpuLog('I', "zumadisp: Display DDIs hooked (ZumaDisplay=1)");
 }
 
@@ -1271,6 +1306,16 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
   } else {
     GpuLog('W', "zumadisp: cannot indicate child status (cb=%p handle=%p)",
            Dev->Iface.DxgkCbIndicateChildStatus, Dev->DxgkDeviceHandle);
+  }
+
+  InterlockedExchange(&Disp->CchgPendingStatus, (LONG)MonitorStatusConnected);
+  InterlockedExchange(&Disp->CchgPending, 1);
+  if (Dev->Iface.DxgkCbIndicateConnectorChange != NULL && Dev->DxgkDeviceHandle != NULL) {
+    NTSTATUS CcSt = Dev->Iface.DxgkCbIndicateConnectorChange(Dev->DxgkDeviceHandle);
+    GpuLog('I', "zumadisp: indicate connector change (connected) -> 0x%08x", CcSt);
+  } else {
+    GpuLog('W', "zumadisp: cannot indicate connector change (cb=%p handle=%p)",
+           Dev->Iface.DxgkCbIndicateConnectorChange, Dev->DxgkDeviceHandle);
   }
   return STATUS_SUCCESS;
 }
