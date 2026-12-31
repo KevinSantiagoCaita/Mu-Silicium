@@ -722,7 +722,7 @@ DriverEntry(
 
     RtlZeroMemory(&InitData, sizeof(InitData));
     InitData.HwInitializationDataSize = sizeof(HW_INITIALIZATION_DATA);
-    InitData.AdapterInterfaceType = Internal;
+    InitData.AdapterInterfaceType = InterfaceTypeUndefined;
     InitData.HwFindAdapter = UfsHwFindAdapter;
     InitData.HwInitialize = UfsHwInitialize;
     InitData.HwStartIo = UfsHwStartIo;
@@ -736,8 +736,17 @@ DriverEntry(
     InitData.TaggedQueuing = FALSE;
     InitData.AutoRequestSense = TRUE;
     InitData.MultipleRequestPerLu = FALSE;
+    InitData.FeatureSupport =
+        STOR_FEATURE_SET_ADAPTER_INTERFACE_TYPE |
+        STOR_FEATURE_ADAPTER_NOT_REQUIRE_IO_PORT;
+    InitData.SrbTypeFlags = SRB_TYPE_FLAG_SCSI_REQUEST_BLOCK;
+    InitData.AddressTypeFlags = ADDRESS_TYPE_FLAG_BTL8;
 
     UfsRegSetDword(L"Stage", 0);
     ZU_LOG("DriverEntry (strictly read-only UFSHCI v1)");
-    return StorPortInitialize(DriverObject, RegistryPath, &InitData, NULL);
+    {
+        ULONG Ret = StorPortInitialize(DriverObject, RegistryPath, &InitData, NULL);
+        UfsRegSetDword(L"InitRet", Ret);
+        return Ret;
+    }
 }
