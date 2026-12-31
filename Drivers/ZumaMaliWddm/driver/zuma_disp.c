@@ -116,7 +116,6 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
   PUCHAR        DstBase;
   HANDLE        SrcAlloc = NULL;
   PMDL          SrcMdl = NULL;
-  ULONG         SrcMdlFlags = 0;
   ULONG         i;
   LARGE_INTEGER T0, T1;
 
@@ -150,7 +149,6 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
           SrcPitch = CandPitch;
           SrcAlloc = S->hAllocation;
           SrcMdl = S->Mdl;
-          SrcMdlFlags = (S->Mdl != NULL) ? (ULONG)S->Mdl->MdlFlags : 0u;
           break;
         }
         /* Fallback: accept if slot covers at least one scanline-packed frame */
@@ -159,7 +157,6 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
           SrcPitch = RowBytes;
           SrcAlloc = S->hAllocation;
           SrcMdl = S->Mdl;
-          SrcMdlFlags = (S->Mdl != NULL) ? (ULONG)S->Mdl->MdlFlags : 0u;
           break;
         }
       }
@@ -170,7 +167,8 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
     LONG Copies;
     ULONG y;
     ULONG64 CopyUs = 0;
-    static volatile LONG BenchDone = 0;
+    ULONG TargetPa32 = 0;
+    BOOLEAN DoHwFlip = (Disp->HwFlipEnabled && Disp->BackFbVa != NULL && Disp->DeconVa != NULL && Disp->DppL0Va != NULL);
     LARGE_INTEGER Tf;
     ULONG64 FlushUs = 0;
     T0 = KeQueryPerformanceCounter(NULL);
@@ -178,28 +176,12 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
       KeFlushIoBuffers(SrcMdl, TRUE, TRUE);
     }
     Tf = KeQueryPerformanceCounter(NULL);
-    DstBase = (PUCHAR)Disp->FbVa;
-    if (InterlockedCompareExchange(&BenchDone, 1, 0) == 0 && Disp->QpcFreq.QuadPart > 0) {
-      PUCHAR RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, RowBytes, ZUMA_DISP_TAG);
-      if (RowBuf != NULL) {
-        LARGE_INTEGER B0, B1, B2;
-        ULONG64 ReadUs, WriteUs;
-        B0 = KeQueryPerformanceCounter(NULL);
-        for (y = 0; y < Disp->Height; y++) {
-          RtlCopyMemory(RowBuf, SrcBase + (SIZE_T)y * SrcPitch, RowBytes);
-        }
-        B1 = KeQueryPerformanceCounter(NULL);
-        for (y = 0; y < Disp->Height; y++) {
-          RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
-        }
-        KeMemoryBarrier();
-        B2 = KeQueryPerformanceCounter(NULL);
-        ReadUs = (ULONG64)(((B1.QuadPart - B0.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
-        WriteUs = (ULONG64)(((B2.QuadPart - B1.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
-        GpuLog('I', "zumadisp: BENCH readSrcToCachedUs=%llu writeCachedToFbUs=%llu (bytes=%u)",
-               ReadUs, WriteUs, RowBytes * Disp->Height);
-        ExFreePoolWithTag(RowBuf, ZUMA_DISP_TAG);
-      }
+    if (DoHwFlip && Disp->FrontBuf == 0u) {
+      DstBase = (PUCHAR)Disp->BackFbVa;
+      TargetPa32 = Disp->BackFbPhys.LowPart;
+    } else {
+      DstBase = (PUCHAR)Disp->FbVa;
+      TargetPa32 = Disp->FbPhys.LowPart;
     }
     if (SrcPitch == Disp->Pitch && Disp->Pitch == RowBytes) {
       RtlCopyMemory(DstBase, SrcBase, (SIZE_T)RowBytes * (SIZE_T)Disp->Height);
@@ -211,15 +193,29 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
       }
     }
     KeMemoryBarrier();
+    if (DoHwFlip) {
+      ULONG ShdBefore = 0, ShdAfter = 0;
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040), TargetPa32);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050), (1u << 31) | (1u << 5));
+      Disp->FrontBuf ^= 1u;
+      Copies = InterlockedIncrement(&Disp->CopyCount);
+      if (Copies <= 12 || (Copies % 300) == 0) {
+        ShdBefore = READ_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040));
+        ShdAfter = READ_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0440));
+        GpuLog('I', "decon0.hwflip #%ld target=0x%08x reg=0x%08x shd=0x%08x front=%u",
+               Copies, TargetPa32, ShdBefore, ShdAfter, Disp->FrontBuf);
+      }
+    } else {
+      Copies = InterlockedIncrement(&Disp->CopyCount);
+    }
     T1 = KeQueryPerformanceCounter(NULL);
     if (Disp->QpcFreq.QuadPart > 0) {
       FlushUs = (ULONG64)(((Tf.QuadPart - T0.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
       CopyUs = (ULONG64)(((T1.QuadPart - Tf.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
     }
-    Copies = InterlockedIncrement(&Disp->CopyCount);
-    if (Copies <= 16 || (Copies % 300) == 0) {
-      GpuLog('I', "zumadisp: copy #%ld off=0x%llx alloc=%p srcPitch=%u dstPitch=%u flushUs=%llu copyUs=%llu mdlFlags=0x%x",
-             Copies, OffsetBytes, SrcAlloc, SrcPitch, Disp->Pitch, FlushUs, CopyUs, SrcMdlFlags);
+    if (Copies <= 12 || (Copies % 300) == 0) {
+      GpuLog('I', "zumadisp: copy #%ld off=0x%llx alloc=%p srcPitch=%u dstPitch=%u flushUs=%llu copyUs=%llu hwflip=%u",
+             Copies, OffsetBytes, SrcAlloc, SrcPitch, Disp->Pitch, FlushUs, CopyUs, DoHwFlip ? 1u : 0u);
     }
   } else {
     LONG Miss = InterlockedIncrement(&Disp->CopyMissCount);
@@ -1605,49 +1601,32 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
   GpuLog('I', "zumadisp: started OK pa=0x%llx va=%p %ux%u pitch=%u fbsize=0x%Ix",
          (ULONGLONG)Disp->FbPhys.QuadPart, Disp->FbVa, Disp->Width, Disp->Height, Disp->Pitch, Disp->FbSize);
 
-  /* Read-only DECON0 main + wincon probe (no SYSMMU or unused DPUF0 channels) */
+  /* Map DECON0 main + active DPUF0.L0 and allocate <4GB contiguous back buffer for hw page-flip */
   {
-    PHYSICAL_ADDRESS Pa;
-    PUCHAR Base;
-    ULONG w;
-
+    PHYSICAL_ADDRESS Pa, Low, High, Boundary;
     Pa.QuadPart = 0x19470000LL;
-    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-    if (Base != NULL) {
-      GpuLog('I', "decon0: GLOBAL_CON=0x%08x TRIG_CON=0x%08x SHD_UP=0x%08x",
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0020)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0030)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0050)));
-      MmUnmapIoSpace(Base, 0x1000);
-    }
-
-    for (w = 0; w < 6; w++) {
-      Pa.QuadPart = 0x194A0000LL + (LONGLONG)w * 0x1000LL;
-      Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-      if (Base != NULL) {
-        ULONG Con = READ_REGISTER_ULONG((PULONG)(Base + 0x0000));
-        if (Con != 0) {
-          GpuLog('I', "decon0.wincon%lu: CON=0x%08x en=%u chmap=%u",
-                 w, Con, Con & 1u, (Con >> 4) & 0xFu);
-        }
-        MmUnmapIoSpace(Base, 0x1000);
-      }
-    }
-
-    /* Read ONLY the single active RDMA channel L0 (chmap=0) */
+    Disp->DeconVa = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
     Pa.QuadPart = 0x19900000LL;
-    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
-    if (Base != NULL) {
-      GpuLog('I', "dpuf0.L0: EN=0x%08x CTRL0=0x%08x W=%u H=%u OFF=0x%08x IMG=0x%08x ADDR=0x%08x STRIDE0=0x%08x",
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0000)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0008)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0010)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0014)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0018)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x001C)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0040)),
-             READ_REGISTER_ULONG((PULONG)(Base + 0x0050)));
-      MmUnmapIoSpace(Base, 0x1000);
+    Disp->DppL0Va = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    Low.QuadPart = 0;
+    High.QuadPart = 0xFFFFFFFFLL;
+    Boundary.QuadPart = 0;
+    Disp->BackFbVa = MmAllocateContiguousMemorySpecifyCacheNode(
+        Disp->FbSize, Low, High, Boundary, MmWriteCombined, MM_ANY_NODE_OK);
+    if (Disp->BackFbVa != NULL) {
+      Disp->BackFbPhys = MmGetPhysicalAddress(Disp->BackFbVa);
+    }
+    if (Disp->DeconVa != NULL && Disp->DppL0Va != NULL && Disp->BackFbVa != NULL &&
+        Disp->BackFbPhys.HighPart == 0 && Disp->FbPhys.HighPart == 0) {
+      RtlCopyMemory(Disp->BackFbVa, Disp->FbVa, Disp->FbSize);
+      KeMemoryBarrier();
+      Disp->FrontBuf = 0u;
+      Disp->HwFlipEnabled = TRUE;
+      GpuLog('I', "decon0.hwflip: ENABLED front=0x%08x back=0x%08x size=0x%Ix",
+             Disp->FbPhys.LowPart, Disp->BackFbPhys.LowPart, Disp->FbSize);
+    } else {
+      GpuLog('W', "decon0.hwflip: disabled (decon=%p l0=%p back=%p backPa=0x%llx)",
+             Disp->DeconVa, Disp->DppL0Va, Disp->BackFbVa, (ULONGLONG)Disp->BackFbPhys.QuadPart);
     }
   }
 
@@ -1692,6 +1671,26 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
     KeWaitForSingleObject(Disp->FlipThread, Executive, KernelMode, FALSE, NULL);
     ObDereferenceObject(Disp->FlipThread);
     Disp->FlipThread = NULL;
+  }
+
+  if (Disp->HwFlipEnabled && Disp->DeconVa != NULL && Disp->DppL0Va != NULL && Disp->FbPhys.HighPart == 0) {
+    /* Always restore DECON0/DPUF0.L0 to UEFI GOP 0xFAC00000 before freeing back buffer */
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040), Disp->FbPhys.LowPart);
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050), (1u << 31) | (1u << 5));
+    KeStallExecutionProcessor(20000); /* wait >1 VBlank (20 ms) before freeing BackFbVa */
+    Disp->HwFlipEnabled = FALSE;
+  }
+  if (Disp->BackFbVa != NULL) {
+    MmFreeContiguousMemorySpecifyCache(Disp->BackFbVa, Disp->FbSize, MmWriteCombined);
+    Disp->BackFbVa = NULL;
+  }
+  if (Disp->DppL0Va != NULL) {
+    MmUnmapIoSpace(Disp->DppL0Va, 0x1000);
+    Disp->DppL0Va = NULL;
+  }
+  if (Disp->DeconVa != NULL) {
+    MmUnmapIoSpace(Disp->DeconVa, 0x1000);
+    Disp->DeconVa = NULL;
   }
 
   if (Disp->FbVa != NULL) {
