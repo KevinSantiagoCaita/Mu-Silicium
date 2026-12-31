@@ -69,8 +69,8 @@ STATIC UINT8  mZumaDsdtAml[] = {
   'Z', 'U', 'M', 'A',                               // CreatorId
   0x01, 0x00, 0x00, 0x00,                           // CreatorRevision
 
-  // Scope (\_SB) — 0x10 PkgLen ... (body=418B: _SB_(4) + CPU0..CPU8(259) + USB0(80) + GPU0(75), total=420B -> 0x44, 0x1A)
-  0x10, 0x44, 0x1A,
+  // Scope (\_SB) — 0x10 PkgLen ... (body=426B: _SB_(4) + CPU0..CPU8(259) + USB0(80) + GPU0(83), total=428B -> 0x4C, 0x1A)
+  0x10, 0x4C, 0x1A,
   '_', 'S', 'B', '_',
 
   // Device (CPU0) — 0x5B 0x82 PkgLen "CPU0" (body=25B, total=26B -> 0x1A; total node=28B)
