@@ -182,7 +182,27 @@ typedef struct _ZUMA_UFS_EXT {
     ULONG                   ReadsOk;
     ULONG                   ReadErrors;
     ULONG                   WritesBlocked;
+    BOOLEAN                 UsedMmMap;
 } ZUMA_UFS_EXT, *PZUMA_UFS_EXT;
+
+static VOID
+UfsRegSetDword(_In_ PCWSTR Name, _In_ ULONG Value)
+{
+    UNICODE_STRING KeyPath;
+    UNICODE_STRING ValName;
+    OBJECT_ATTRIBUTES Oa;
+    HANDLE KeyHandle = NULL;
+    ULONG Disp = 0;
+
+    RtlInitUnicodeString(&KeyPath, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\ZumaUfs\\Parameters");
+    InitializeObjectAttributes(&Oa, &KeyPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    if (!NT_SUCCESS(ZwCreateKey(&KeyHandle, KEY_SET_VALUE, &Oa, 0, NULL, REG_OPTION_NON_VOLATILE, &Disp))) {
+        return;
+    }
+    RtlInitUnicodeString(&ValName, Name);
+    ZwSetValueKey(KeyHandle, &ValName, 0, REG_DWORD, &Value, sizeof(Value));
+    ZwClose(KeyHandle);
+}
 
 /* ---- MMIO helpers ---- */
 static __inline ULONG
@@ -461,6 +481,8 @@ UfsHwFindAdapter(
     }
 
     Ext->HciLength = ZUMA_UFS_HCI_SIZE;
+    UfsRegSetDword(L"Stage", 1);
+    UfsRegSetDword(L"PhysLo", (ULONG)(PhysAddr.QuadPart & 0xFFFFFFFFULL));
     Ext->HciBase = (PUCHAR)StorPortGetDeviceBase(
         Ext,
         ConfigInfo->AdapterInterfaceType,
@@ -469,7 +491,15 @@ UfsHwFindAdapter(
         Ext->HciLength,
         FALSE);
     if (Ext->HciBase == NULL) {
-        ZU_LOG("StorPortGetDeviceBase failed for 0x%llx", (ULONGLONG)PhysAddr.QuadPart);
+        PHYSICAL_ADDRESS MapPa;
+        MapPa.QuadPart = PhysAddr.QuadPart;
+        Ext->HciBase = (PUCHAR)MmMapIoSpace(MapPa, Ext->HciLength, MmNonCached);
+        Ext->UsedMmMap = (Ext->HciBase != NULL);
+        UfsRegSetDword(L"UsedMmMap", Ext->UsedMmMap ? 1U : 2U);
+    }
+    if (Ext->HciBase == NULL) {
+        UfsRegSetDword(L"Stage", 0xE1);
+        ZU_LOG("StorPortGetDeviceBase/MmMapIoSpace failed for 0x%llx", (ULONGLONG)PhysAddr.QuadPart);
         return SP_RETURN_NOT_FOUND;
     }
 
@@ -478,10 +508,17 @@ UfsHwFindAdapter(
     Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
     Ext->Hce = UfsRead32(Ext, UFSHCI_REG_HCE);
 
+    UfsRegSetDword(L"Stage", 2);
+    UfsRegSetDword(L"Cap", Ext->Cap);
+    UfsRegSetDword(L"Ver", Ext->Ver);
+    UfsRegSetDword(L"Hcs", Ext->Hcs);
+    UfsRegSetDword(L"Hce", Ext->Hce);
+
     ZU_LOG("Found UFS @ 0x%llx: CAP=0x%08x VER=0x%08x HCS=0x%08x HCE=0x%08x",
            (ULONGLONG)PhysAddr.QuadPart, Ext->Cap, Ext->Ver, Ext->Hcs, Ext->Hce);
 
     if ((Ext->Hce & UFSHCI_HCE_ENABLE) == 0U || (Ext->Hcs & UFSHCI_HCS_DP) == 0U) {
+        UfsRegSetDword(L"Stage", 0xE2);
         ZU_LOG("UFS link not active from bootloader (HCE=0x%08x HCS=0x%08x); aborting safely",
                Ext->Hce, Ext->Hcs);
         return SP_RETURN_ERROR;
@@ -511,7 +548,9 @@ UfsHwFindAdapter(
             MmNonCached,
             MM_ANY_NODE_OK,
             &Ext->DmaVa);
+        UfsRegSetDword(L"AllocSt", AllocSt);
         if (AllocSt != STOR_STATUS_SUCCESS || Ext->DmaVa == NULL) {
+            UfsRegSetDword(L"Stage", 0xE3);
             ZU_LOG("Failed to allocate %u-byte DMA buffer below 4GB (st=0x%x)", Ext->DmaSize, AllocSt);
             return SP_RETURN_ERROR;
         }
@@ -522,10 +561,14 @@ UfsHwFindAdapter(
         ULONG Len = 0;
         Ext->DmaPa = StorPortGetPhysicalAddress(Ext, NULL, Ext->DmaVa, &Len);
     }
+    UfsRegSetDword(L"DmaPaLo", (ULONG)(Ext->DmaPa.QuadPart & 0xFFFFFFFFULL));
     if (Ext->DmaPa.QuadPart == 0) {
+        UfsRegSetDword(L"Stage", 0xE4);
         ZU_LOG("StorPortGetPhysicalAddress returned 0");
         return SP_RETURN_ERROR;
     }
+
+    UfsRegSetDword(L"Stage", 3);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -556,6 +599,9 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
     Ext->HwReady = ((Ext->Hcs & UFSHCI_HCS_DP) != 0U) &&
                    ((Ext->Hcs & UFSHCI_HCS_UTRLRDY) != 0U);
+    UfsRegSetDword(L"InitHcs", Ext->Hcs);
+    UfsRegSetDword(L"HwReady", Ext->HwReady ? 1U : 0U);
+    UfsRegSetDword(L"Stage", Ext->HwReady ? 4 : 0xE5);
 
     ZU_LOG("HwInitialize ready=%u HCS=0x%08x UTRLPA=0x%llx",
            Ext->HwReady ? 1U : 0U, Ext->Hcs, (ULONGLONG)Ext->UtrlPa.QuadPart);
@@ -691,6 +737,7 @@ DriverEntry(
     InitData.AutoRequestSense = TRUE;
     InitData.MultipleRequestPerLu = FALSE;
 
+    UfsRegSetDword(L"Stage", 0);
     ZU_LOG("DriverEntry (strictly read-only UFSHCI v1)");
     return StorPortInitialize(DriverObject, RegistryPath, &InitData, NULL);
 }
