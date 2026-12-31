@@ -38,6 +38,9 @@
 #define UFSHCI_REG_UTMRLBAU       0x74U
 #define UFSHCI_REG_UTMRLRSR       0x80U
 
+/* Samsung Exynos/Tensor vendor HCI register (vs_hci @ 0x1100) */
+#define EXYNOS_UFS_VS_NEXUS_TYPE  0x1140U
+
 #define UFSHCI_HCS_DP             (1U << 0)
 #define UFSHCI_HCS_UTRLRDY        (1U << 1)
 #define UFSHCI_HCS_UTMRLRDY       (1U << 2)
@@ -62,7 +65,7 @@
 #define UFS_UTRD_DD_FROM_DEVICE   (2U << 25)
 
 #define UFS_OCS_SUCCESS           0x00U
-#define UFS_OCS_INVALID_VALUE     0xFFU
+#define UFS_OCS_INVALID_VALUE     0x0FU
 
 #define UFS_UPIU_RESP_SUCCESS     0x00U
 #define UFS_UPIU_RESP_FAILURE     0x01U
@@ -447,6 +450,13 @@ UfsExecuteReadOnlyCommand(
     /* Ensure descriptor & UPIU writes are visible to the UFS DMA engine before ringing doorbell */
     KeMemoryBarrier();
 
+    /* Samsung Exynos/Tensor requires UTRL_NEXUS_TYPE (vs_hci + 0x40) bit set for slot 0 */
+    {
+        ULONG Nexus = UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE);
+        UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
+        KeMemoryBarrier();
+    }
+
     UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
     UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
 
@@ -611,6 +621,7 @@ UfsHwFindAdapter(
     UfsRegSetDword(L"InitUtrlBaU", UfsRead32(Ext, UFSHCI_REG_UTRLBAU));
     UfsRegSetDword(L"InitUtrlDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
     UfsRegSetDword(L"InitUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+    UfsRegSetDword(L"InitNexus", UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE));
 
     ZU_LOG("Found UFS @ 0x%llx: CAP=0x%08x VER=0x%08x HCS=0x%08x HCE=0x%08x",
            (ULONGLONG)PhysAddr.QuadPart, Ext->Cap, Ext->Ver, Ext->Hcs, Ext->Hce);
@@ -681,6 +692,13 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
 
     /* Point UTRL to our DMA buffer without resetting the controller or link. */
     UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
+    {
+        ULONG W = 0;
+        while ((UfsRead32(Ext, UFSHCI_REG_UTRLRSR) & 1U) != 0U && W < 10000U) {
+            StorPortStallExecution(1);
+            W++;
+        }
+    }
     UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
     UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->DmaPa.QuadPart >> 32));
     KeMemoryBarrier();
