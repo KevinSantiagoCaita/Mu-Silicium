@@ -1291,6 +1291,13 @@ NTSTATUS APIENTRY RkgDxgkDescribeAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXG
   D->MultisampleMethod.NumQualityLevels = 0;
   // 共享表面的刷新率按当前提交模式现算；标准分配仍用创建时记的值（类型 1 才有，其余为 0/0）。
   D->RefreshRate = (A->Surf != 0) ? Dev->CoreHooks->DispRefreshRate(Dev->Disp, A->Width, A->Height) : A->RefreshRate;
+#ifdef ZUMA_MALI_G715
+  if (A->Surf != 0 && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled &&
+      A->Width == Dev->ZumaDisp->Width && A->Height == Dev->ZumaDisp->Height) {
+    D->RefreshRate.Numerator = ZUMA_DISP_REFRESH_HZ;
+    D->RefreshRate.Denominator = 1u;
+  }
+#endif
   D->PrivateDriverFormatAttribute = 0;
   // 旋转回 -1（不报）。dxgkrnl 的 DXGDEVICE::SetDisplayMode 把这一格与显示模式的旋转比较，-1 时
   // 跳过比较；主表面在内存里从不旋转，驱动在描述分配这一刻也看不到这次请求的角度。依据见
