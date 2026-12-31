@@ -204,6 +204,10 @@ UfsRegSetDword(_In_ PCWSTR Name, _In_ ULONG Value)
     HANDLE KeyHandle = NULL;
     ULONG Disp = 0;
 
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return;
+    }
+
     RtlInitUnicodeString(&KeyPath, L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\ZumaUfs\\Parameters");
     InitializeObjectAttributes(&Oa, &KeyPath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
     if (!NT_SUCCESS(ZwCreateKey(&KeyHandle, KEY_SET_VALUE, &Oa, 0, NULL, REG_OPTION_NON_VOLATILE, &Disp))) {
