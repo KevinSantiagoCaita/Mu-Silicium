@@ -69,8 +69,8 @@ STATIC UINT8  mZumaDsdtAml[] = {
   'Z', 'U', 'M', 'A',                               // CreatorId
   0x01, 0x00, 0x00, 0x00,                           // CreatorRevision
 
-  // Scope (\_SB) — 0x10 PkgLen ... (body=483B: _SB_(4) + CPU0..CPU8(259) + USB0(80) + GPU0(83) + UFS0(57), total=485B -> 0x45, 0x1E)
-  0x10, 0x45, 0x1E,
+  // Scope (\_SB) — 0x10 PkgLen ... (body=493B: _SB_(4) + CPU0..CPU8(259) + USB0(80) + GPU0(83) + UFS0(67), total=495B -> 0x4F, 0x1E)
+  0x10, 0x4F, 0x1E,
   '_', 'S', 'B', '_',
 
   // Device (CPU0) — 0x5B 0x82 PkgLen "CPU0" (body=25B, total=26B -> 0x1A; total node=28B)
@@ -165,9 +165,9 @@ STATIC UINT8  mZumaDsdtAml[] = {
   // EndTag — 2 bytes
   0x79, 0x00,
 
-  // Device (UFS0) — Tensor G3 UFSHCI @ 0x13200000 (size 0x2000), polling-only v1
-  // 0x5B 0x82 PkgLen "UFS0" (body=54B, total=55B -> 0x37; total node=57B)
-  0x5B, 0x82, 0x37,
+  // Device (UFS0) — Tensor G3 UFSHCI @ 0x13200000 (size 0x2000), GSIV 498 (SPI 466 + 32, IE masked in v1)
+  // 0x5B 0x82 PkgLen "UFS0" (body=63B, total=65B -> 0x41, 0x04; total node=67B)
+  0x5B, 0x82, 0x41, 0x04,
   'U', 'F', 'S', '0',
   // Name (_HID, "ZUMAUFS0") — 15 bytes
   0x08, '_', 'H', 'I', 'D', 0x0D, 'Z', 'U', 'M', 'A', 'U', 'F', 'S', '0', 0x00,
@@ -175,13 +175,16 @@ STATIC UINT8  mZumaDsdtAml[] = {
   0x08, '_', 'U', 'I', 'D', 0x00,
   // Name (_CCA, 0x00) — 6 bytes
   0x08, '_', 'C', 'C', 'A', 0x00,
-  // Name (_CRS, Buffer (14) { ... }) — 23 bytes
+  // Name (_CRS, Buffer (23) { ... }) — 32 bytes
   0x08, '_', 'C', 'R', 'S',
-  0x11, 0x11, 0x0A, 0x0E,                           // BufferOp, PkgLen=17, BytePrefix 14
+  0x11, 0x1A, 0x0A, 0x17,                           // BufferOp, PkgLen=26, BytePrefix 23
   // Memory32Fixed (ReadWrite, 0x13200000, 0x00002000) — 12 bytes
   0x86, 0x09, 0x00, 0x01,
   0x00, 0x00, 0x20, 0x13,                           // Base: 0x13200000
   0x00, 0x20, 0x00, 0x00,                           // Len:  0x00002000
+  // Extended Interrupt Descriptor (Level, ActiveHigh, Exclusive, Consumer) — 9 bytes
+  0x89, 0x06, 0x00, 0x01, 0x01,
+  0xF2, 0x01, 0x00, 0x00,                           // GSIV 498 (SPI 466 + 32)
   // EndTag — 2 bytes
   0x79, 0x00
 };
