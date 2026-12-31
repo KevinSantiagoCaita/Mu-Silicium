@@ -1633,6 +1633,22 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
         MmUnmapIoSpace(Base, 0x1000);
       }
     }
+
+    /* Read ONLY the single active RDMA channel L0 (chmap=0) */
+    Pa.QuadPart = 0x19900000LL;
+    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (Base != NULL) {
+      GpuLog('I', "dpuf0.L0: EN=0x%08x CTRL0=0x%08x W=%u H=%u OFF=0x%08x IMG=0x%08x ADDR=0x%08x STRIDE0=0x%08x",
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0000)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0008)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0010)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0014)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0018)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x001C)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0040)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0050)));
+      MmUnmapIoSpace(Base, 0x1000);
+    }
   }
 
   if (Dev->Iface.DxgkCbIndicateChildStatus != NULL && Dev->DxgkDeviceHandle != NULL) {
