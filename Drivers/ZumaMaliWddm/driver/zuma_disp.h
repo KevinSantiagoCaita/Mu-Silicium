@@ -12,7 +12,7 @@
 struct _GPU_DEVICE;
 
 #define ZUMA_DISP_SLOT_COUNT      64u
-#define ZUMA_DISP_CHILD_UID       1u
+#define ZUMA_DISP_CHILD_UID       0u
 #define ZUMA_DISP_SOURCE_ID       0u
 #define ZUMA_DISP_FALLBACK_PA     0xFAC00000ULL
 #define ZUMA_DISP_FALLBACK_W      1080u
