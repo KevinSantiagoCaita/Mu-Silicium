@@ -230,12 +230,14 @@ ZumaDispFlipWorker (_In_ PVOID Context)
     if (St == STATUS_WAIT_0) {
       LONG    Seq = InterlockedCompareExchange(&Disp->PendingSeq, 0, 0);
       LONG64  Off = InterlockedCompareExchange64(&Disp->PendingOffset, 0, 0);
-      if (Seq != Disp->FlippedSeq && Off >= 0) {
+      if (Seq != Disp->FlippedSeq) {
         Disp->FlippedSeq = Seq;
-        ZumaDispCopyFrame(Disp, (ULONG64)Off);
+        if (Off > 0) {
+          ZumaDispCopyFrame(Disp, (ULONG64)Off);
+        }
       }
     } else if (St == STATUS_TIMEOUT) {
-      ZumaDispCopyLatestFrame(Disp);
+      /* period copy disabled: Blt Present writes the composed frame to FbVa */
     }
   }
 
