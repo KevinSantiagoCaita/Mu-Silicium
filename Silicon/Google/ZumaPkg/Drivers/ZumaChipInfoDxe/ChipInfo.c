@@ -167,6 +167,12 @@ ZumaBoostCpuClocks (
   ZumaAcpmDvfsSetRate (Ch0Desc, 2u, 1704000u, 1u);  /* CL0: 4x A510 @ 1.70 GHz */
   ZumaAcpmDvfsSetRate (Ch0Desc, 3u, 2367000u, 2u);  /* CL1: 4x A715 @ 2.37 GHz */
   ZumaAcpmDvfsSetRate (Ch0Desc, 4u, 2914000u, 3u);  /* CL2: 1x X3   @ 2.91 GHz */
+  /* Boost MIF, INT, G3D (Mali-G715) and DISP clocks from shiba_live.dtb */
+  ZumaAcpmDvfsSetRate (Ch0Desc, 0u, 3744000u, 4u);  /* MIF: LPDDR5X @ 3.74 GHz */
+  ZumaAcpmDvfsSetRate (Ch0Desc, 1u, 1066000u, 5u);  /* INT: interconnect @ 1.07 GHz */
+  ZumaAcpmDvfsSetRate (Ch0Desc, 7u,  890000u, 6u);  /* G3D_GPU1: Mali-G715 @ 890 MHz */
+  ZumaAcpmDvfsSetRate (Ch0Desc, 8u,  890000u, 7u);  /* G3D_GPU0: Mali-G715 @ 890 MHz */
+  ZumaAcpmDvfsSetRate (Ch0Desc, 14u, 664000u, 8u);  /* DISP: DECON0/DPUF0 @ 664 MHz */
 }
 
 STATIC EFI_CHIP_INFO_PROTOCOL mChipInfo = {
