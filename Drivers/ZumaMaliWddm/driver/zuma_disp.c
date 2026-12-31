@@ -1605,6 +1605,54 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
   GpuLog('I', "zumadisp: started OK pa=0x%llx va=%p %ux%u pitch=%u fbsize=0x%Ix",
          (ULONGLONG)Disp->FbPhys.QuadPart, Disp->FbVa, Disp->Width, Disp->Height, Disp->Pitch, Disp->FbSize);
 
+  /* Read-only DECON0 + DPUF0/1 RDMA + SYSMMU probe */
+  {
+    PHYSICAL_ADDRESS Pa;
+    PUCHAR Base;
+    ULONG ch;
+
+    Pa.QuadPart = 0x19470000LL;
+    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (Base != NULL) {
+      GpuLog('I', "decon0: GLOBAL_CON=0x%08x TRIG_CON=0x%08x SHD_UP=0x%08x",
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0020)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0030)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0050)));
+      MmUnmapIoSpace(Base, 0x1000);
+    }
+
+    for (ch = 0; ch < 7; ch++) {
+      Pa.QuadPart = 0x19900000LL + (LONGLONG)ch * 0x1000LL;
+      Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+      if (Base != NULL) {
+        ULONG En = READ_REGISTER_ULONG((PULONG)(Base + 0x0000));
+        ULONG Addr = READ_REGISTER_ULONG((PULONG)(Base + 0x0040));
+        if (Addr != 0 || (En & 0x4u) != 0) {
+          GpuLog('I', "dpuf0.L%lu: EN=0x%08x CTRL0=0x%08x W=%u H=%u IMG=0x%08x ADDR=0x%08x STRIDE0=0x%08x",
+                 ch, En,
+                 READ_REGISTER_ULONG((PULONG)(Base + 0x0008)),
+                 READ_REGISTER_ULONG((PULONG)(Base + 0x0010)),
+                 READ_REGISTER_ULONG((PULONG)(Base + 0x0014)),
+                 READ_REGISTER_ULONG((PULONG)(Base + 0x001C)),
+                 Addr,
+                 READ_REGISTER_ULONG((PULONG)(Base + 0x0050)));
+        }
+        MmUnmapIoSpace(Base, 0x1000);
+      }
+    }
+
+    Pa.QuadPart = 0x19840000LL;
+    Base = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (Base != NULL) {
+      GpuLog('I', "dpuf0.sysmmu: r0=0x%08x r4=0x%08x r8=0x%08x rc=0x%08x",
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0000)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0004)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x0008)),
+             READ_REGISTER_ULONG((PULONG)(Base + 0x000C)));
+      MmUnmapIoSpace(Base, 0x1000);
+    }
+  }
+
   if (Dev->Iface.DxgkCbIndicateChildStatus != NULL && Dev->DxgkDeviceHandle != NULL) {
     DXGK_CHILD_STATUS ChildStatus;
     NTSTATUS          CbSt;
