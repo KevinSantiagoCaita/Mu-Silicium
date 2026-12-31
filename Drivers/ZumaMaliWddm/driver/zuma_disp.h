@@ -102,6 +102,9 @@ VOID ZumaDispPagingAperture(_Inout_ struct _GPU_DEVICE *Dev,
 /* Optional kick from DxgkDdiPresent */
 VOID ZumaDispNotifyPresent(_Inout_ struct _GPU_DEVICE *Dev);
 
+/* Stop and join the async Blt copy thread before driver unload */
+VOID ZumaDispBltStop(VOID);
+
 /* Routed child / monitor / interrupt DDIs */
 NTSTATUS ZumaDispQueryChildRelations(_In_ CONST PVOID MiniportDeviceContext,
                                      _Inout_updates_bytes_(ChildRelationsSize) PDXGK_CHILD_DESCRIPTOR ChildRelations,

@@ -1433,6 +1433,7 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
   }
   Disp->Stopping = TRUE;
   Disp->Enabled = FALSE;
+  ZumaDispBltStop();
   InterlockedExchange(&Disp->VsyncEnabled, 0);
 
   if (Disp->VsyncTimer != NULL) {

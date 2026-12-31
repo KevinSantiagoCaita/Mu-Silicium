@@ -226,6 +226,9 @@ static ULONG g_ZumaBltDstPitch;
 static ULONG g_ZumaBltWidth;
 static ULONG g_ZumaBltHeight;
 static HANDLE g_ZumaBltProc;
+static KEVENT g_ZumaBltStopEvent;
+static volatile LONG g_ZumaBltStopFlag;
+static PKTHREAD g_ZumaBltThreadObj;
 
 static VOID
 ZumaDispBltCopyThread (_In_ PVOID Context)
@@ -253,7 +256,10 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
     BOOLEAN UseSrc = TRUE;
 
     Interval.QuadPart = -166667LL; /* 16.67 ms */
-    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    if (KeWaitForSingleObject(&g_ZumaBltStopEvent, Executive, KernelMode, FALSE, &Interval) == STATUS_WAIT_0 ||
+        InterlockedCompareExchange(&g_ZumaBltStopFlag, 0, 0) != 0) {
+      break;
+    }
 
     Disp = g_ZumaBltDisp;
     if (Disp == NULL || !Disp->Enabled || Disp->Stopping || Disp->FbVa == NULL) {
@@ -340,6 +346,29 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
                (Px != NULL) ? Px[0] : 0);
       }
     }
+  }
+  PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+VOID
+ZumaDispBltStop (VOID)
+{
+  PKTHREAD Thread;
+
+  g_ZumaBltDisp = NULL;
+  InterlockedExchange64(&g_ZumaBltSrcVa, 0);
+  InterlockedExchange64(&g_ZumaBltDstVa, 0);
+  if (InterlockedCompareExchange(&g_ZumaBltThreadStarted, 0, 0) != 0) {
+    InterlockedExchange(&g_ZumaBltStopFlag, 1);
+    KeSetEvent(&g_ZumaBltStopEvent, IO_NO_INCREMENT, FALSE);
+    Thread = g_ZumaBltThreadObj;
+    if (Thread != NULL) {
+      (VOID)KeWaitForSingleObject(Thread, Executive, KernelMode, FALSE, NULL);
+      ObDereferenceObject(Thread);
+      g_ZumaBltThreadObj = NULL;
+    }
+    InterlockedExchange(&g_ZumaBltThreadStarted, 0);
+    InterlockedExchange(&g_ZumaBltSeq, 0);
   }
 }
 
@@ -490,9 +519,18 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   InterlockedIncrement(&g_ZumaBltSeq);
   if (InterlockedCompareExchange(&g_ZumaBltThreadStarted, 1, 0) == 0) {
     HANDLE ThreadHandle = NULL;
-    NTSTATUS TSt = PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
-                                        ZumaDispBltCopyThread, NULL);
+    NTSTATUS TSt;
+    KeInitializeEvent(&g_ZumaBltStopEvent, NotificationEvent, FALSE);
+    InterlockedExchange(&g_ZumaBltStopFlag, 0);
+    g_ZumaBltThreadObj = NULL;
+    TSt = PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                               ZumaDispBltCopyThread, NULL);
     if (NT_SUCCESS(TSt)) {
+      PKTHREAD T = NULL;
+      if (NT_SUCCESS(ObReferenceObjectByHandle(ThreadHandle, THREAD_ALL_ACCESS, *PsThreadType,
+                                               KernelMode, (PVOID *)&T, NULL))) {
+        g_ZumaBltThreadObj = T;
+      }
       ZwClose(ThreadHandle);
     } else {
       InterlockedExchange(&g_ZumaBltThreadStarted, 0);
