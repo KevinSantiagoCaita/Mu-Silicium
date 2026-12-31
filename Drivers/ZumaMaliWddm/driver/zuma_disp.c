@@ -1557,6 +1557,71 @@ ZumaDispBrightRef (_In_ PVOID Context)
   UNREFERENCED_PARAMETER(Context);
 }
 
+static VOID
+ZumaDispDsimWriteDcs (_In_ PUCHAR DsimVa, _In_reads_(Len) CONST UCHAR *Data, _In_ ULONG Len)
+{
+  ULONG Spin, i;
+  if (DsimVa == NULL || Data == NULL || Len == 0u) {
+    return;
+  }
+  for (Spin = 0; Spin < 5000u; Spin++) {
+    ULONG Fifo = READ_REGISTER_ULONG((PULONG)(DsimVa + 0x0068u));
+    if ((Fifo & ((1u << 11) | (1u << 9))) == 0u) {
+      break;
+    }
+    KeStallExecutionProcessor(10);
+  }
+  if (Len == 1u) {
+    /* MIPI_DSI_DCS_SHORT_WRITE (0x05) */
+    WRITE_REGISTER_ULONG((PULONG)(DsimVa + 0x0058u), 0x05u | ((ULONG)Data[0] << 8));
+  } else if (Len == 2u) {
+    /* MIPI_DSI_DCS_SHORT_WRITE_PARAM (0x15) */
+    WRITE_REGISTER_ULONG((PULONG)(DsimVa + 0x0058u), 0x15u | ((ULONG)Data[0] << 8) | ((ULONG)Data[1] << 16));
+  } else {
+    /* MIPI_DSI_DCS_LONG_WRITE (0x39) */
+    for (i = 0; i < Len; i += 4u) {
+      ULONG Word = 0u;
+      ULONG j;
+      for (j = 0; j < 4u && (i + j) < Len; j++) {
+        Word |= ((ULONG)Data[i + j] << (j * 8u));
+      }
+      WRITE_REGISTER_ULONG((PULONG)(DsimVa + 0x005Cu), Word);
+    }
+    KeMemoryBarrier();
+    WRITE_REGISTER_ULONG((PULONG)(DsimVa + 0x0058u), 0x39u | (Len << 8));
+  }
+  KeStallExecutionProcessor(50);
+}
+
+static VOID
+ZumaDispSetRefresh120Hz (_In_ PUCHAR DsimVa)
+{
+  /* Official panel-google-shoreline.c shoreline_change_frequency(120) + shoreline_update_te(120) */
+  static const UCHAR KeyOnF0[]   = { 0xF0, 0x5A, 0x5A };
+  static const UCHAR KeyOffF0[]  = { 0xF0, 0xA5, 0xA5 };
+  static const UCHAR Mode120Hz[] = { 0x60, 0x00, 0x00 };
+  static const UCHAR FreqUpd[]   = { 0xF7, 0x0F };
+  static const UCHAR TeSel120[]  = { 0xB9, 0x31 };
+  static const UCHAR TeGpara[]   = { 0xB0, 0x00, 0x10, 0xB9 };
+  static const UCHAR TeWidth120[]= { 0xB9, 0x00, 0x44, 0x00, 0x0C };
+
+  if (DsimVa == NULL) {
+    return;
+  }
+  ZumaDispDsimWriteDcs(DsimVa, KeyOnF0, sizeof(KeyOnF0));
+  ZumaDispDsimWriteDcs(DsimVa, Mode120Hz, sizeof(Mode120Hz));
+  ZumaDispDsimWriteDcs(DsimVa, FreqUpd, sizeof(FreqUpd));
+  ZumaDispDsimWriteDcs(DsimVa, KeyOffF0, sizeof(KeyOffF0));
+
+  ZumaDispDsimWriteDcs(DsimVa, KeyOnF0, sizeof(KeyOnF0));
+  ZumaDispDsimWriteDcs(DsimVa, TeSel120, sizeof(TeSel120));
+  ZumaDispDsimWriteDcs(DsimVa, TeGpara, sizeof(TeGpara));
+  ZumaDispDsimWriteDcs(DsimVa, TeWidth120, sizeof(TeWidth120));
+  ZumaDispDsimWriteDcs(DsimVa, KeyOffF0, sizeof(KeyOffF0));
+
+  GpuLog('I', "dsim0.hz: switched google-shoreline to 120Hz HS (0x60=00 00, TE sel=0x31 width=00 44 00 0c)");
+}
+
 static NTSTATUS
 ZumaDispSetBrightnessInternal (_In_ PZUMA_DISP Disp, _In_ UCHAR Level)
 {
@@ -1899,6 +1964,7 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
     if (Disp->DsimVa != NULL) {
       GpuLog('I', "dsim0.bright: mapped DSIM0 0x19440000 va=%p (init brightness=%u%%)",
              Disp->DsimVa, (ULONG)Disp->BrightnessLevel);
+      ZumaDispSetRefresh120Hz(Disp->DsimVa);
     }
     Low.QuadPart = 0;
     High.QuadPart = 0xFFFFFFFFLL;

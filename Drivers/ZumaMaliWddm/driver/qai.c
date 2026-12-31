@@ -306,6 +306,9 @@ RkgQaiDriverCaps (_In_ PGPU_DEVICE Dev, _Out_writes_bytes_(OutSize) PVOID Out, _
     C->PresentationCaps.DriverSupportsCddDwmInterop = 1;
     C->FlipCaps.FlipOnVSyncMmIo = 1;
     C->FlipCaps.FlipImmediateMmIo = 1;
+    C->SupportDirectFlip = TRUE;
+    C->FlipCaps.FlipIndependent = 1;
+    C->MaxQueuedFlipOnVSync = 1;
   }
 #endif
   // GpuDisplay = 1 时适配器是"完整图形驱动"（渲染 + 显示），按 WDDM 驱动与功能能力表（1.2 起，2.x 沿用）里
