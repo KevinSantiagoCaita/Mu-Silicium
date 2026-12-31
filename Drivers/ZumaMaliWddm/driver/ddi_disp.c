@@ -423,6 +423,44 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   RtlZeroMemory(&DstInfo, sizeof(DstInfo));
   RkgAllocQueryOpen(Probe.SrcHandle, Dev, &SrcInfo);
   RkgAllocQueryOpen(Probe.DstHandle, Dev, &DstInfo);
+  if (SrcInfo.hAllocation != NULL) {
+    ULONG  CW = (SrcInfo.Width != 0) ? SrcInfo.Width : Disp->Width;
+    ULONG  CH = (SrcInfo.Height != 0) ? SrcInfo.Height : Disp->Height;
+    ULONG  CP = (SrcInfo.Pitch != 0) ? SrcInfo.Pitch : Disp->Pitch;
+    ULONG  si;
+    BOOLEAN Hit = FALSE;
+    ULONG  F = 0, M = 0;
+    if (CW > Disp->Width) { CW = Disp->Width; }
+    if (CH > Disp->Height) { CH = Disp->Height; }
+    ExAcquireFastMutex(&Disp->SlotLock);
+    for (si = 0; si < ZUMA_DISP_SLOT_COUNT; si++) {
+      ZUMA_DISP_SLOT *S = &Disp->Slots[si];
+      if (S->Active && S->KernelVa != NULL && S->hAllocation == SrcInfo.hAllocation &&
+          S->OffsetBytes == 0 && S->SizeBytes >= (SIZE_T)CP * CH) {
+        PUCHAR Src = (PUCHAR)S->KernelVa;
+        PUCHAR Dst = (PUCHAR)Disp->FbVa;
+        ULONG  y;
+        F = *(PULONG)Src;
+        M = *(PULONG)(Src + (SIZE_T)(CH / 2) * CP);
+        for (y = 0; y < CH; y++) {
+          RtlCopyMemory(Dst + (SIZE_T)y * Disp->Pitch, Src + (SIZE_T)y * CP, CW * 4u);
+        }
+        Hit = TRUE;
+        break;
+      }
+    }
+    ExReleaseFastMutex(&Disp->SlotLock);
+    if (Hit) {
+      static volatile LONG CacheLog = 0;
+      LONG N = InterlockedIncrement(&CacheLog);
+      KeMemoryBarrier();
+      if (N <= 8 || (N % 300) == 0) {
+        GpuLog('I', "zumadisp: cached blt copy #%ld alloc=%p %ux%u pitch=%u first=0x%08x mid=0x%08x",
+               N, SrcInfo.hAllocation, CW, CH, CP, F, M);
+      }
+      return STATUS_SUCCESS;
+    }
+  }
   if (SrcInfo.Width != 0 && SrcInfo.Height != 0 && SrcInfo.Pitch != 0) {
     Width = SrcInfo.Width;
     Height = SrcInfo.Height;
@@ -616,6 +654,9 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
     PCSTR    ZWhy = NULL;
     NTSTATUS ZSt = RkgDispBltPresent(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL,
                                      C, pPresent, &ZWhy);
+    if (NT_SUCCESS(ZSt)) {
+      (VOID)ZumaDispPresentBlt(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL, pPresent);
+    }
     static volatile LONG ZumaBltLog = 0;
     LONG ZN = InterlockedIncrement(&ZumaBltLog);
     if (ZN <= 8 || (ZN % 600) == 0) {

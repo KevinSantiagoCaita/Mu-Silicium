@@ -131,6 +131,7 @@ typedef struct _RKG_DISP_BLT_ALLOC {
   ULONG   Stereo;                               // 1 = 立体两层表面（RKG_SURF_PRIV 的立体位且分配核对合格）
   ULONG64 RightOffset;                          // 右视图在分配内的起点（字节）；非立体为 0
   ULONG   Layout;                               // 表面布局（RKG_DISP_LAYOUT_*）：0 = 线性、1 = AFBC
+  HANDLE  hAllocation;                          // 内核分配句柄（与 MapApertureSegment.hAllocation 同值）
 } RKG_DISP_BLT_ALLOC, *PRKG_DISP_BLT_ALLOC;
 
 // ---- dispout_vop2.c ------------------------------------------------------------

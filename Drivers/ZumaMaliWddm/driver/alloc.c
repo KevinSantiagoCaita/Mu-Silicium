@@ -284,6 +284,7 @@ RkgAllocQueryOpen (_In_opt_ HANDLE hOpen, _In_opt_ PGPU_DEVICE Dev, _Out_ RKG_DI
   Info->Destroyed = A->Destroyed;
   Info->Stereo = A->SurfStereo;
   Info->RightOffset = A->SurfRightOffset;
+  Info->hAllocation = (HANDLE)A;
   return STATUS_SUCCESS;
 }
 
