@@ -613,7 +613,16 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
 #ifdef ZUMA_MALI_G715
   if (Disp == NULL && (P->Flags.Blt || P->Flags.ColorFill) &&
       C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
-    return STATUS_SUCCESS;
+    PCSTR    ZWhy = NULL;
+    NTSTATUS ZSt = RkgDispBltPresent(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL,
+                                     C, pPresent, &ZWhy);
+    static volatile LONG ZumaBltLog = 0;
+    LONG ZN = InterlockedIncrement(&ZumaBltLog);
+    if (ZN <= 8 || (ZN % 600) == 0) {
+      GpuLog(NT_SUCCESS(ZSt) ? 'I' : 'W', "zumadisp: RkgDispBltPresent #%ld flags=0x%x -> 0x%08x (%s)",
+             ZN, P->Flags.Value, ZSt, ZWhy ? ZWhy : "?");
+    }
+    return ZSt;
   }
 #endif
 
