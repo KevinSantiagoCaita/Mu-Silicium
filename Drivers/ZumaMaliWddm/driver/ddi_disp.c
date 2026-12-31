@@ -433,16 +433,9 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
     SrcPitch = Disp->Pitch;
   }
   DstPitch = (DstInfo.Pitch != 0) ? DstInfo.Pitch : SrcPitch;
-  if (P->SrcRect.right > P->SrcRect.left && P->SrcRect.bottom > P->SrcRect.top) {
-    SrcLeft = P->SrcRect.left;
-    SrcTop = P->SrcRect.top;
-    if ((ULONG)(P->SrcRect.right - P->SrcRect.left) < Width) {
-      Width = (ULONG)(P->SrcRect.right - P->SrcRect.left);
-    }
-    if ((ULONG)(P->SrcRect.bottom - P->SrcRect.top) < Height) {
-      Height = (ULONG)(P->SrcRect.bottom - P->SrcRect.top);
-    }
-  }
+  /* Copy the full source surface, not just the Blt dirty rectangle. */
+  SrcLeft = 0;
+  SrcTop = 0;
   if (Width > Disp->Width) { Width = Disp->Width; }
   if (Height > Disp->Height) { Height = Disp->Height; }
   CopyW = Width * 4u;
@@ -620,9 +613,7 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
 #ifdef ZUMA_MALI_G715
   if (Disp == NULL && (P->Flags.Blt || P->Flags.ColorFill) &&
       C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
-    /* ZumaDisplay scanout is driven from the MPO3 flip primary allocation;
-       ignore small Blt/ColorFill presents (cursor/clear rects). */
-    return STATUS_SUCCESS;
+    return ZumaDispPresentBlt(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL, P);
   }
 #endif
 
