@@ -215,6 +215,124 @@ RkgPresentComboNote (_In_opt_ HANDLE hContext, _In_opt_ PRKG_CONTEXT C, _In_ con
   }
 }
 
+#ifdef ZUMA_MALI_G715
+static NTSTATUS
+ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ const DXGKARG_PRESENT *P)
+{
+  PZUMA_DISP            Disp = Dev->ZumaDisp;
+  RKG_DISP_BLT_PROBE    Probe;
+  RKG_DISP_BLT_ALLOC    SrcInfo;
+  RKG_PT_QUERY          Q;
+  RKG_DISP_BLT_WALK    *W = NULL;
+  PHYSICAL_MEMORY_RANGE *Ram = NULL;
+  PUCHAR                RowBuf = NULL;
+  NTSTATUS              St;
+  ULONG                 Width, Height, SrcPitch, CopyW, Rows, y;
+  LONG                  SrcLeft = 0, SrcTop = 0;
+  PCSTR                 Why = NULL;
+  static volatile LONG  ZBltLog = 0;
+  LONG                  LogN = 0;
+
+  if (Disp == NULL || Disp->FbVa == NULL || P == NULL) {
+    return STATUS_SUCCESS;
+  }
+  if (P->Flags.ColorFill) {
+    ULONG Color = P->Color;
+    for (y = 0; y < Disp->Height; y++) {
+      PULONG Dst = (PULONG)((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch);
+      ULONG x;
+      for (x = 0; x < Disp->Width; x++) { Dst[x] = Color; }
+    }
+    KeMemoryBarrier();
+    return STATUS_SUCCESS;
+  }
+  if (P->pAllocationInfo == NULL) {
+    return STATUS_NOT_SUPPORTED;
+  }
+  RtlZeroMemory(&Probe, sizeof(Probe));
+  if (!RkgDispBltProbe(Dev, P, &Probe) || Probe.SrcVa == 0) {
+    LogN = InterlockedIncrement(&ZBltLog);
+    if (LogN <= 8) {
+      GpuLog('W', "zumadisp: blt present #%ld probe failed (layout=%u srcVa=0x%llx dstVa=0x%llx)",
+             LogN, Probe.Layout, Probe.SrcVa, Probe.DstVa);
+    }
+    return STATUS_NOT_SUPPORTED;
+  }
+  RtlZeroMemory(&SrcInfo, sizeof(SrcInfo));
+  if (NT_SUCCESS(RkgAllocQueryOpen(Probe.SrcHandle, Dev, &SrcInfo)) && SrcInfo.Width != 0 && SrcInfo.Height != 0 &&
+      SrcInfo.Pitch != 0) {
+    Width = SrcInfo.Width;
+    Height = SrcInfo.Height;
+    SrcPitch = SrcInfo.Pitch;
+  } else {
+    Width = Disp->Width;
+    Height = Disp->Height;
+    SrcPitch = Disp->Pitch;
+  }
+  if (P->SrcRect.right > P->SrcRect.left && P->SrcRect.bottom > P->SrcRect.top) {
+    SrcLeft = P->SrcRect.left;
+    SrcTop = P->SrcRect.top;
+    if ((ULONG)(P->SrcRect.right - P->SrcRect.left) < Width) {
+      Width = (ULONG)(P->SrcRect.right - P->SrcRect.left);
+    }
+    if ((ULONG)(P->SrcRect.bottom - P->SrcRect.top) < Height) {
+      Height = (ULONG)(P->SrcRect.bottom - P->SrcRect.top);
+    }
+  }
+  if (Width > Disp->Width) { Width = Disp->Width; }
+  if (Height > Disp->Height) { Height = Disp->Height; }
+  CopyW = Width * 4u;
+  Rows = Height;
+
+  St = RkgProcessQueryPt(hKmdProcess, 0, &Q);
+  if (!NT_SUCCESS(St) || Q.RootPa == 0) {
+    LogN = InterlockedIncrement(&ZBltLog);
+    if (LogN <= 8) {
+      GpuLog('W', "zumadisp: blt present #%ld no paging root (st=0x%08x root=0x%llx)",
+             LogN, St, Q.RootPa);
+    }
+    return STATUS_SUCCESS;
+  }
+  Ram = MmGetPhysicalMemoryRanges();
+  if (Ram == NULL) {
+    return STATUS_SUCCESS;
+  }
+  W = (RKG_DISP_BLT_WALK *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*W), 'ZmdW');
+  RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, CopyW, 'ZmdR');
+  if (W == NULL || RowBuf == NULL) {
+    if (W != NULL) { ExFreePool(W); }
+    if (RowBuf != NULL) { ExFreePool(RowBuf); }
+    ExFreePool(Ram);
+    return STATUS_SUCCESS;
+  }
+  RtlZeroMemory(W, sizeof(*W));
+  W->Root = Q.RootPa & ~0xFFFULL;
+  W->Ram = Ram;
+
+  for (y = 0; y < Rows; y++) {
+    ULONG64 Va = Probe.SrcVa + (ULONG64)(SrcTop + (LONG)y) * SrcPitch + (ULONG64)SrcLeft * 4u;
+    if (!RkgDispBltReadVa(W, Va, CopyW, RowBuf, &Why)) {
+      LogN = InterlockedIncrement(&ZBltLog);
+      if (LogN <= 8) {
+        GpuLog('W', "zumadisp: blt present #%ld read row %lu failed: %s", LogN, y, Why ? Why : "?");
+      }
+      break;
+    }
+    RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, CopyW);
+  }
+  ExFreePool(RowBuf);
+  ExFreePool(W);
+  ExFreePool(Ram);
+  KeMemoryBarrier();
+  LogN = InterlockedIncrement(&ZBltLog);
+  if (LogN <= 8 || (LogN % 600) == 0) {
+    GpuLog('I', "zumadisp: blt present #%ld %ux%u srcVa=0x%llx pitch=%u format=%u",
+           LogN, Width, Height, Probe.SrcVa, SrcPitch, SrcInfo.Format);
+  }
+  return STATUS_SUCCESS;
+}
+#endif
+
 NTSTATUS APIENTRY
 RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
 {
@@ -281,6 +399,13 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
     }
     return STATUS_SUCCESS;
   }
+
+#ifdef ZUMA_MALI_G715
+  if (Disp == NULL && (P->Flags.Blt || P->Flags.ColorFill) &&
+      C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
+    return ZumaDispPresentBlt(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL, P);
+  }
+#endif
 
   /* 真显示路径（GpuDisplay / Vop2Irq 任一为 1，Disp 非空）上的 Blt / ColorFill 交给 dispout_blt.c：
      校验标志、分配布局、格式、段与矩形，把拷贝/填充记进 pDmaBufferPrivateData，像素由这个 Present 之后的空上下文提交
