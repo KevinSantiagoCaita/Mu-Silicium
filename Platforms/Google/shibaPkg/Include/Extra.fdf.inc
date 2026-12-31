@@ -32,8 +32,8 @@
 !endif
 
   FILE FREEFORM = PCD (gOemPkgTokenSpaceGuid.PcdLogoFile) {
-    SECTION RAW = SiliciumPkg/Include/Resources/BootLogo.bmp
-    SECTION UI = "BootLogo.bmp"
+    SECTION RAW = shibaPkg/Include/Resources/GoogleBootLogo.bmp
+    SECTION UI = "GoogleBootLogo.bmp"
   }
 
   FILE FREEFORM = PCD (gSiliciumPkgTokenSpaceGuid.PcdNoBootOSFile) {

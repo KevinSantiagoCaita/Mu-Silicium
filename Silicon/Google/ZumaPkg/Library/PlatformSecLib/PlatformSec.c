@@ -21,24 +21,6 @@
 
 STATIC
 VOID
-ZumaPaintFramebuffer (
-  IN UINT32  Colour
-  )
-{
-  volatile UINT32  *Framebuffer;
-  UINTN            Index;
-  UINTN            Count;
-
-  Framebuffer = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
-  Count       = ZUMA_FRAMEBUFFER_SIZE / sizeof (UINT32);
-
-  for (Index = 0; Index < Count; Index++) {
-    Framebuffer[Index] = Colour;
-  }
-}
-
-STATIC
-VOID
 ZumaStopWatchdog (
   IN CONST CHAR8  *RegionName,
   IN UINT32        StageTag
@@ -90,11 +72,8 @@ PlatformInitialize (
   ZumaRamoopsReset ();
   ZumaRamoopsWrite ((CONST UINT8 *)"=== Zuma UEFI (shiba) boot ===\n", 31);
   ZumaLogMark (0x01, 0xCAFEBABE);
-  ZumaPaintFramebuffer (0x00FF0000); // Stage A: red
   ZumaRearmDeconTrigger ();
-  ZumaPaintFramebuffer (0x0000FF00); // Stage B: green
   ZumaStopWatchdog ("Watchdog CL0", 0x20);
   ZumaStopWatchdog ("Watchdog CL1", 0x22);
-  ZumaPaintFramebuffer (0x000000FF); // Stage C: blue
   ZumaLogMark (0x02, 0x000000FF);
 }
