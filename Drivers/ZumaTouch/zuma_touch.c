@@ -1523,7 +1523,7 @@ static VOID AcpmInitAndProbe(ZUMA_TOUCH_EXT *Ext) {
   EnableLdoIfOff(Ext, Ch2Desc, 0x43u, &Ext->Status.ldo25_before_after, &TurnedOn);
   if (TurnedOn) {
     LARGE_INTEGER Delay;
-    Delay.QuadPart = -150000LL; /* 15 ms rail settle */
+    Delay.QuadPart = -2000000LL; /* 200 ms rail settle for cold LDO power-on */
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
   }
 }
@@ -1593,19 +1593,23 @@ static VOID StartHardware(ZUMA_TOUCH_EXT *Ext) {
 
   GoodixProbe(Ext);
 
-  if (Ext->Status.probe_stage < ZUMA_TOUCH_STAGE_FW_OK && Ext->PinPBase) {
-    /* Pulse ts_reset (gpp21[2]) LOW 15 ms, then HIGH 120 ms, and retry */
+  if (Ext->Status.probe_stage < ZUMA_TOUCH_STAGE_IC_INFO_OK && Ext->PinPBase) {
+    /* Pulse ts_reset (gpp21[2]) LOW 15 ms, then HIGH 150 ms, and retry GoodixProbe.
+       Retry even when FW read succeeded (stage=FW_OK) but ic_info failed on cold boot. */
     LARGE_INTEGER Delay;
     ULONG Dat = Rd32(Ext->PinPBase, 0x44);
-    Wr32(Ext->PinPBase, 0x44, Dat & ~(1u << 2));
-    Delay.QuadPart = -150000LL; /* 15 ms */
-    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-    Wr32(Ext->PinPBase, 0x44, Dat | (1u << 2));
-    Delay.QuadPart = -1200000LL; /* 120 ms */
-    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
-    Ext->Status.gpp21_con = Rd32(Ext->PinPBase, 0x40);
-    Ext->Status.gpp21_dat = Rd32(Ext->PinPBase, 0x44);
-    GoodixProbe(Ext);
+    int Attempt;
+    for (Attempt = 0; Attempt < 2 && Ext->Status.probe_stage < ZUMA_TOUCH_STAGE_IC_INFO_OK; Attempt++) {
+      Wr32(Ext->PinPBase, 0x44, Dat & ~(1u << 2));
+      Delay.QuadPart = -150000LL; /* 15 ms */
+      KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+      Wr32(Ext->PinPBase, 0x44, Dat | (1u << 2));
+      Delay.QuadPart = -1500000LL; /* 150 ms */
+      KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+      Ext->Status.gpp21_con = Rd32(Ext->PinPBase, 0x40);
+      Ext->Status.gpp21_dat = Rd32(Ext->PinPBase, 0x44);
+      GoodixProbe(Ext);
+    }
   }
 
   if (Ext->Status.touch_data_addr != 0 && Ext->VhfHandle) {
