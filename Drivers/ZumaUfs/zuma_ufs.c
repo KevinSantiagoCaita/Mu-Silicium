@@ -672,7 +672,7 @@ UfsHwFindAdapter(
         PHYSICAL_ADDRESS BoundAddr;
         LoAddr.QuadPart = 0;
         HiAddr.QuadPart = 0xFFFFFFFFULL;
-        BoundAddr.QuadPart = 4096;
+        BoundAddr.QuadPart = 0;
         Ext->DmaVa = MmAllocateContiguousMemorySpecifyCache(Ext->DmaSize, LoAddr, HiAddr, BoundAddr, MmNonCached);
         UfsRegSetDword(L"AllocMode", (Ext->DmaVa != NULL) ? 2U : 0xE302U);
     }
