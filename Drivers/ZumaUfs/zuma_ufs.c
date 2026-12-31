@@ -472,13 +472,15 @@ UfsHwFindAdapter(
     ConfigInfo->ScatterGather = TRUE;
     ConfigInfo->Master = TRUE;
     ConfigInfo->CachesData = FALSE;
-    ConfigInfo->Dma64BitAddresses = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
+    ConfigInfo->Dma64BitAddresses = 0;
+    ConfigInfo->Dma32BitAddresses = TRUE;
     ConfigInfo->MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
     ConfigInfo->SynchronizationModel = StorSynchronizeHalfDuplex;
     ConfigInfo->InterruptSynchronizationMode = InterruptSupportNone;
     ConfigInfo->MaxNumberOfIO = 1;
     ConfigInfo->MaxIOsPerLun = 1;
     ConfigInfo->InitialLunQueueDepth = 1;
+    UfsRegSetDword(L"Stage", 10);
 
     PhysAddr.QuadPart = (LONGLONG)ZUMA_UFS_HCI_PHYS;
     if (ConfigInfo->NumberOfAccessRanges > 0 && ConfigInfo->AccessRanges != NULL) {
