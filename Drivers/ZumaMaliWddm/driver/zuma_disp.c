@@ -345,7 +345,7 @@ ZumaDispFlipWorker (_In_ PVOID Context)
         }
       }
     } else if (St == STATUS_TIMEOUT) {
-      /* MPO3 allocation copy disabled while trying Blt source surface copy */
+      ZumaDispCopyActiveAllocFrame(Disp);
     }
   }
 

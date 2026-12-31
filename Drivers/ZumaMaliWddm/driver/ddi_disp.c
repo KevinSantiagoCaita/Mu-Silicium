@@ -613,7 +613,7 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
 #ifdef ZUMA_MALI_G715
   if (Disp == NULL && (P->Flags.Blt || P->Flags.ColorFill) &&
       C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
-    return ZumaDispPresentBlt(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL, P);
+    return STATUS_SUCCESS;
   }
 #endif
 
