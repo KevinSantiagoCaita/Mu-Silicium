@@ -633,6 +633,22 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
 {
     PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)DeviceExtension;
 
+    /* Record ABL's pre-existing UTRL/AH8/VS_HCI state before modifying UTRLBA. */
+    UfsRegSetDword(L"InitUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
+    UfsRegSetDword(L"InitUtrlBaU", UfsRead32(Ext, UFSHCI_REG_UTRLBAU));
+    UfsRegSetDword(L"InitUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+    UfsRegSetDword(L"InitUtrlDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+    UfsRegSetDword(L"InitAh8", UfsRead32(Ext, 0x18U));
+    UfsRegSetDword(L"Vs1100", UfsRead32(Ext, 0x1100U));
+    UfsRegSetDword(L"Vs1104", UfsRead32(Ext, 0x1104U));
+    UfsRegSetDword(L"Vs1108", UfsRead32(Ext, 0x1108U));
+    UfsRegSetDword(L"Vs1110", UfsRead32(Ext, 0x1110U));
+    UfsRegSetDword(L"Vs1114", UfsRead32(Ext, 0x1114U));
+    UfsRegSetDword(L"Vs1160", UfsRead32(Ext, 0x1160U));
+    UfsRegSetDword(L"Vs11A0", UfsRead32(Ext, 0x11A0U));
+    UfsRegSetDword(L"Vs11B0", UfsRead32(Ext, 0x11B0U));
+    UfsRegSetDword(L"DmaPaHi", (ULONG)(Ext->DmaPa.QuadPart >> 32));
+
     /* Keep polling-only for v1: mask UFS interrupts and clear stale status bits. */
     UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
     UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
@@ -651,6 +667,7 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"UtrlBaRb", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
+    UfsRegSetDword(L"UtrlBaURb", UfsRead32(Ext, UFSHCI_REG_UTRLBAU));
     UfsRegSetDword(L"UtrlRsrRb", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
     UfsRegSetDword(L"UtrlDbrRb", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
     UfsRegSetDword(L"InitHcs", Ext->Hcs);
