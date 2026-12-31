@@ -142,7 +142,7 @@ typedef struct _UFS_UCD {
     UFS_CMD_UPIU        Cmd;                    /* 0x000 (32 bytes) */
     UCHAR               Pad0[0x100 - 0x20];     /* 0x020 */
     UFS_RESP_UPIU       Resp;                   /* 0x100 (512 bytes) */
-    UFS_PRDT_ENTRY      Prdt[UFS_MAX_PRDT_ENTRIES]; /* 0x300 (2048 bytes) */
+    UFSHCI_PRDT_ENTRY   Prdt[UFS_MAX_PRDT_ENTRIES]; /* 0x300 (2048 bytes) */
 } UFS_UCD;
 
 #pragma pack(pop)
@@ -492,17 +492,29 @@ UfsHwFindAdapter(
     DmaOffsetBounce = 8192U;
     Ext->DmaSize = DmaOffsetBounce + UFS_MAX_TRANSFER_BYTES;
 
-    Ext->DmaVa = StorPortAllocateContiguousMemorySpecifyCacheNode(
-        Ext,
-        Ext->DmaSize,
-        (STOR_PHYSICAL_ADDRESS){ .QuadPart = 0 },
-        (STOR_PHYSICAL_ADDRESS){ .QuadPart = 0xFFFFFFFFULL },
-        (STOR_PHYSICAL_ADDRESS){ .QuadPart = 4096 },
-        MmNonCached,
-        MM_ANY_NODE_OK);
-    if (Ext->DmaVa == NULL) {
-        ZU_LOG("Failed to allocate %u-byte DMA buffer below 4GB", Ext->DmaSize);
-        return SP_RETURN_ERROR;
+    {
+        PHYSICAL_ADDRESS LoAddr;
+        PHYSICAL_ADDRESS HiAddr;
+        PHYSICAL_ADDRESS BoundAddr;
+        ULONG AllocSt;
+
+        LoAddr.QuadPart = 0;
+        HiAddr.QuadPart = 0xFFFFFFFFULL;
+        BoundAddr.QuadPart = 4096;
+
+        AllocSt = StorPortAllocateContiguousMemorySpecifyCacheNode(
+            Ext,
+            Ext->DmaSize,
+            LoAddr,
+            HiAddr,
+            BoundAddr,
+            MmNonCached,
+            MM_ANY_NODE_OK,
+            &Ext->DmaVa);
+        if (AllocSt != STOR_STATUS_SUCCESS || Ext->DmaVa == NULL) {
+            ZU_LOG("Failed to allocate %u-byte DMA buffer below 4GB (st=0x%x)", Ext->DmaSize, AllocSt);
+            return SP_RETURN_ERROR;
+        }
     }
 
     RtlZeroMemory(Ext->DmaVa, Ext->DmaSize);
