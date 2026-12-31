@@ -333,6 +333,34 @@ RkgAllocQueryFlip (_In_opt_ HANDLE hAllocation, _In_opt_ PGPU_DEVICE Dev, _Out_ 
   return STATUS_SUCCESS;
 }
 
+NTSTATUS
+RkgAllocQueryZuma (_In_opt_ HANDLE hAllocation, _In_opt_ struct _GPU_DEVICE *Dev,
+                   _Out_ PZUMA_DISP_ALLOC_INFO Info)
+{
+  RKG_ALLOC *A;
+
+  if (Info == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  RtlZeroMemory(Info, sizeof(*Info));
+  A = RkgAllocFromHandle((PGPU_DEVICE)Dev, hAllocation);
+  if (A == NULL) {
+    return STATUS_INVALID_HANDLE;
+  }
+  if (A->Destroyed != 0) {
+    return STATUS_DELETE_PENDING;
+  }
+  Info->Width = A->Width;
+  Info->Height = A->Height;
+  Info->Pitch = A->Pitch;
+  Info->Layout = A->Layout;
+  Info->ResSeg = A->ResSeg;
+  Info->Size = A->Size;
+  Info->ResAddr = A->ResAddr;
+  Info->Resident = ReadAcquire(&A->Resident);
+  return STATUS_SUCCESS;
+}
+
 
 // 按 PID 认不出调用方的次数（只写第一次原因行，之后只计数）
 static volatile LONG RkgAllocPidAmbiguous;

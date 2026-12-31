@@ -654,9 +654,7 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
     PCSTR    ZWhy = NULL;
     NTSTATUS ZSt = RkgDispBltPresent(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL,
                                      C, pPresent, &ZWhy);
-    if (NT_SUCCESS(ZSt)) {
-      (VOID)ZumaDispPresentBlt(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL, pPresent);
-    }
+    /* Pixels are copied directly to ZumaDisp->FbVa in RkgDispBltExecute after GPU retirement. */
     static volatile LONG ZumaBltLog = 0;
     LONG ZN = InterlockedIncrement(&ZumaBltLog);
     if (ZN <= 8 || (ZN % 600) == 0) {

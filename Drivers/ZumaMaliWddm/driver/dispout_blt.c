@@ -53,6 +53,9 @@
 #include "dispout.h"
 #include "host_gdi.h"        // RkgGpuGdiRecRegister：写好的 'DBLT' 记录当场登记（转调 hwq.c 的 RkgHwqGdiRecRegister）
 #include "vopmmu.h"          // 就绪位：就绪时表面在光圈的 IOVA 空间，CPU 一律经分页进程页表与 MDL 访问
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 
 // ---- 页表与日志常量 -------------------------------------------------------------------------------------------------
 #define RKG_DISP_BLT_PT_ENTRIES   512u
@@ -1027,11 +1030,61 @@ RkgDispBltExecute (_In_ PGPU_DEVICE Dev, _In_ ULONG Fence, _In_ const RKG_DISP_B
           goto Done;
         }
         RkgDispCalcBltRow((uint32_t *)D, (const uint32_t *)Bounce, WidthPx);
+#ifdef ZUMA_MALI_G715
+        if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled && Dev->ZumaDisp->FbVa != NULL) {
+          PZUMA_DISP Zd = Dev->ZumaDisp;
+          LONG DstY = Op->Dst.top + (LONG)y;
+          LONG DstX = Op->Dst.left;
+          if (DstY >= 0 && (ULONG)DstY < Zd->Height && DstX < (LONG)Zd->Width) {
+            ULONG OffX = (DstX < 0) ? (ULONG)(-DstX) : 0u;
+            ULONG DrawX = (DstX < 0) ? 0u : (ULONG)DstX;
+            if (OffX < WidthPx) {
+              ULONG CopyPx = WidthPx - OffX;
+              if (DrawX + CopyPx > Zd->Width) {
+                CopyPx = Zd->Width - DrawX;
+              }
+              RtlCopyMemory((PUCHAR)Zd->FbVa + (SIZE_T)(ULONG)DstY * Zd->Pitch + (SIZE_T)DrawX * 4u,
+                            (const UCHAR *)Bounce + (SIZE_T)OffX * 4u,
+                            (SIZE_T)CopyPx * 4u);
+            }
+          }
+        }
+#endif
         Row += Rec->SrcPitch;
         D += Rec->DstPitch;
       }
+#ifdef ZUMA_MALI_G715
+      if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled && Dev->ZumaDisp->FbVa != NULL) {
+        KeMemoryBarrier();
+      }
+#endif
     } else {
       RkgDispCalcFillRect((uint32_t *)DstPtr, Rec->DstPitch, WidthPx, Height, Op->Color);
+#ifdef ZUMA_MALI_G715
+      if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled && Dev->ZumaDisp->FbVa != NULL) {
+        PZUMA_DISP Zd = Dev->ZumaDisp;
+        LONG DstX = Op->Dst.left;
+        ULONG OffX = (DstX < 0) ? (ULONG)(-DstX) : 0u;
+        ULONG DrawX = (DstX < 0) ? 0u : (ULONG)DstX;
+        if (OffX < WidthPx && DrawX < Zd->Width) {
+          ULONG CopyPx = WidthPx - OffX;
+          if (DrawX + CopyPx > Zd->Width) {
+            CopyPx = Zd->Width - DrawX;
+          }
+          for (y = 0; y < Height; y++) {
+            LONG DstY = Op->Dst.top + (LONG)y;
+            if (DstY >= 0 && (ULONG)DstY < Zd->Height) {
+              PULONG FbRow = (PULONG)((PUCHAR)Zd->FbVa + (SIZE_T)(ULONG)DstY * Zd->Pitch + (SIZE_T)DrawX * 4u);
+              ULONG x;
+              for (x = 0; x < CopyPx; x++) {
+                FbRow[x] = Op->Color;
+              }
+            }
+          }
+          KeMemoryBarrier();
+        }
+      }
+#endif
     }
     if (i == 0) {
       KeMemoryBarrier();                                 // 目的可能是 WC 映射，读回前先让写入可见

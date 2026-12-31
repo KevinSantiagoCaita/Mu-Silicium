@@ -33,6 +33,17 @@ typedef struct _ZUMA_DISP_SLOT {
   HANDLE  hAllocation;
 } ZUMA_DISP_SLOT;
 
+typedef struct _ZUMA_DISP_ALLOC_INFO {
+  ULONG   Width;
+  ULONG   Height;
+  ULONG   Pitch;
+  ULONG   Layout;
+  ULONG   ResSeg;
+  ULONG64 Size;
+  ULONG64 ResAddr;
+  LONG    Resident;
+} ZUMA_DISP_ALLOC_INFO, *PZUMA_DISP_ALLOC_INFO;
+
 typedef struct _ZUMA_DISP {
   struct _GPU_DEVICE       *Dev;
   BOOLEAN                   Enabled;
@@ -88,6 +99,8 @@ typedef struct _ZUMA_DISP {
 /* Load-time registry switch: HKLM\SYSTEM\CurrentControlSet\Services\rk3588gpu\Parameters\ZumaDisplay */
 BOOLEAN ZumaDispWantedAtLoad(_In_ PUNICODE_STRING RegistryPath);
 BOOLEAN ZumaDispIsEnabledAtLoad(VOID);
+NTSTATUS RkgAllocQueryZuma(_In_opt_ HANDLE hAllocation, _In_opt_ struct _GPU_DEVICE *Dev,
+                           _Out_ PZUMA_DISP_ALLOC_INFO Info);
 
 /* Hook Display DDIs into DRIVER_INITIALIZATION_DATA during DriverEntry */
 VOID ZumaDispHookDdi(_Inout_ PDRIVER_INITIALIZATION_DATA Init);

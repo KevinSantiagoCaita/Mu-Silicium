@@ -268,12 +268,16 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
   }
   if (SrcBase == NULL) {
     LONG N = InterlockedIncrement(&MissLog);
+    ZUMA_DISP_ALLOC_INFO Ai;
+    NTSTATUS QSt = RkgAllocQueryZuma(Active, Disp->Dev, &Ai);
     if (N <= 8 || (N % 600) == 0) {
       ULONG  j, Act = 0;
       for (j = 0; j < ZUMA_DISP_SLOT_COUNT; j++) {
         if (Disp->Slots[j].Active) { Act++; }
       }
-      GpuLog('W', "zumadisp: active copy miss #%ld active=%p activeSlots=%lu", N, Active, Act);
+      GpuLog('W', "zumadisp: active copy miss #%ld active=%p st=0x%08x %ux%u pitch=%u seg=%u res=0x%llx resaddr=0x%llx size=%llu activeSlots=%lu",
+             N, Active, QSt, Ai.Width, Ai.Height, Ai.Pitch, Ai.ResSeg, (ULONGLONG)Ai.Resident,
+             Ai.ResAddr, (ULONGLONG)Ai.Size, Act);
       for (j = 0; j < ZUMA_DISP_SLOT_COUNT && j < 16; j++) {
         if (Disp->Slots[j].Active) {
           GpuLog('I', "zumadisp: slot[%lu] alloc=%p size=0x%Ix va=%p mdl=%p",
@@ -365,7 +369,7 @@ ZumaDispFlipWorker (_In_ PVOID Context)
         }
       }
     } else if (St == STATUS_TIMEOUT) {
-      ZumaDispCopyActiveAllocFrame(Disp);
+      /* Disabled periodic ActiveAlloc overwrite: RkgDispBltExecute writes exact Dst rects in submission order. */
     }
   }
 
