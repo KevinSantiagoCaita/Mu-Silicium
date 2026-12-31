@@ -301,14 +301,11 @@ RkgQaiDriverCaps (_In_ PGPU_DEVICE Dev, _Out_writes_bytes_(OutSize) PVOID Out, _
 #ifdef ZUMA_MALI_G715
   if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
     C->SupportSmoothRotation = TRUE;
-    C->MemoryManagementCaps.SectionBackedPrimary = 1;
     C->PresentationCaps.NoScreenToScreenBlt = 1;
     C->PresentationCaps.NoOverlapScreenBlt = 1;
     C->PresentationCaps.DriverSupportsCddDwmInterop = 1;
-    C->SupportDirectFlip = TRUE;
     C->FlipCaps.FlipOnVSyncMmIo = 1;
     C->FlipCaps.FlipImmediateMmIo = 1;
-    C->FlipCaps.FlipIndependent = 1;
   }
 #endif
   // GpuDisplay = 1 时适配器是"完整图形驱动"（渲染 + 显示），按 WDDM 驱动与功能能力表（1.2 起，2.x 沿用）里
@@ -919,11 +916,6 @@ RkgQaiQuerySegment4 (_In_ PGPU_DEVICE Dev, _In_reads_bytes_(InSize) const VOID *
   // 由基础标志（Aperture | CpuVisible）与保留位 0x180 合成为 0x00080185；就绪时光圈段还带 DirectFlip（0x400），
   // 合成 0x00080585。基础标志不含 PopulatedFromSystemMemory：该位在光圈段上无效且被忽略（ddilevel.h 引原文）。
   D.Flags.Value = RkgQaiApertureSegFlags(SegPlan.Flags, 0, (UINT)DXGKDDI_INTERFACE_VERSION);
-#ifdef ZUMA_MALI_G715
-  if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled) {
-    D.Flags.Value |= 0x400u;  /* DirectFlip: 256 MiB aperture >= 200 MiB threshold */
-  }
-#endif
   // 同时核对 LocalBudgetGroup 位域：若接口版本不足或位定义失配导致该位为 0，在启动日志写出说明。
   if (D.Flags.LocalBudgetGroup == 0) {
     GpuLog('I', "qai: segment 0 (aperture): LocalBudgetGroup (0x%08X) not set on DDI interface 0x%X (threshold 0x%X)",
