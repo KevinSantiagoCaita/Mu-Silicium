@@ -1911,14 +1911,11 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
       }
       if (Ch0Desc != 0) {
         static const struct { ULONG Dom; ULONG Khz; const char *Name; } Clks[] = {
-          { 0u,  1352000u, "MIF" },   /* DT hispeed_freq (down from 3744 MHz) */
-          { 1u,   533000u, "INT" },   /* cool balanced (down from 1066 MHz) */
-          { 2u,  1197000u, "CL0" },   /* Google boot freq A510 (down from 1704 MHz) */
-          { 3u,  1572000u, "CL1" },   /* L9 efficient A715 (down from 2367 MHz) */
-          { 4u,  1745000u, "CL2" },   /* L5 efficient X3 (down from 2914 MHz) */
-          { 7u,   445000u, "G3D1" },  /* ~50% Mali-G715 (down from 890 MHz) */
-          { 8u,   445000u, "G3D0" },  /* ~50% Mali-G715 (down from 890 MHz) */
-          { 14u,  400000u, "DISP" },  /* cool balanced DECON0 (down from 664 MHz) */
+          { 0u,  3744000u, "MIF" },
+          { 1u,  1066000u, "INT" },
+          { 7u,   890000u, "G3D1" },
+          { 8u,   890000u, "G3D0" },
+          { 14u,  664000u, "DISP" },
         };
         ULONG TxFrontOff = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x14u));
         ULONG TxBaseOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x18u));
