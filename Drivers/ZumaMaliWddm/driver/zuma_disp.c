@@ -1193,7 +1193,8 @@ ZumaDispSetVidPnSourceAddressWithMpo3 (_In_ CONST HANDLE hAdapter,
         Disp->ScanPoolPhys.HighPart == 0 && SegOff >= 0 && (SIZE_T)SegOff < Disp->ScanPoolSize) {
       ULONG Phys32 = Disp->ScanPoolPhys.LowPart + (ULONG)SegOff;
       LONG Zc = InterlockedIncrement(&Disp->ZeroCopyFlips);
-      WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0050), (1u << 31) | 4352u);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0010), 1088u); /* 4352 / 4 pixels */
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0050), 0u);
       WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040), Phys32);
       WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050), (1u << 31) | (1u << 5));
       InterlockedExchange64(&Disp->ActivePrimaryAddr, SegOff);
@@ -1710,7 +1711,8 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
   }
 
   if (Disp->HwFlipEnabled && Disp->DeconVa != NULL && Disp->DppL0Va != NULL && Disp->FbPhys.HighPart == 0) {
-    /* Always restore DECON0/DPUF0.L0 to UEFI GOP 0xFAC00000 + auto stride before freeing buffers */
+    /* Always restore DECON0/DPUF0.L0 to UEFI GOP 0xFAC00000 + 1080 width before freeing buffers */
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0010), Disp->Width);
     WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0050), 0u);
     WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040), Disp->FbPhys.LowPart);
     WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050), (1u << 31) | (1u << 5));
