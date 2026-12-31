@@ -640,6 +640,9 @@ UfsHwFindAdapter(
         return SP_RETURN_ERROR;
     }
 
+    if (Ext->WorkItem == NULL) {
+        StorPortInitializeWorker(Ext, &Ext->WorkItem);
+    }
     UfsRegSetDword(L"Stage", 3);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
@@ -679,9 +682,6 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
     Ext->HwReady = ((Ext->Hcs & UFSHCI_HCS_DP) != 0U) &&
                    ((Ext->Hcs & UFSHCI_HCS_UTRLRDY) != 0U);
-    if (Ext->WorkItem == NULL) {
-        StorPortInitializeWorker(Ext, &Ext->WorkItem);
-    }
     Ext->UtrlBaRb  = UfsRead32(Ext, UFSHCI_REG_UTRLBA);
     Ext->UtrlBaURb = UfsRead32(Ext, UFSHCI_REG_UTRLBAU);
     Ext->UtrlRsrRb = UfsRead32(Ext, UFSHCI_REG_UTRLRSR);
