@@ -670,10 +670,21 @@ UfsHwFindAdapter(
     Ext->BounceVa = (PUCHAR)Ext->DmaVa + DmaOffsetBounce;
     Ext->BouncePa.QuadPart = Ext->DmaPa.QuadPart + DmaOffsetBounce;
 
+    /* Record Exynos/Tensor VS_HCI registers safely at PASSIVE_LEVEL */
+    UfsRegSetDword(L"Vs1100", UfsRead32(Ext, 0x1100U));
+    UfsRegSetDword(L"Vs1104", UfsRead32(Ext, 0x1104U));
+    UfsRegSetDword(L"Vs1108", UfsRead32(Ext, 0x1108U));
+    UfsRegSetDword(L"Vs110C", UfsRead32(Ext, 0x110CU));
+    UfsRegSetDword(L"Vs1110", UfsRead32(Ext, 0x1110U));
+    UfsRegSetDword(L"Vs1114", UfsRead32(Ext, 0x1114U));
+    UfsRegSetDword(L"Vs1160", UfsRead32(Ext, 0x1160U));
+    UfsRegSetDword(L"Vs116C", UfsRead32(Ext, 0x116CU));
+
     /* One-shot PASSIVE_LEVEL INQUIRY probe on LUN 0 to verify real hardware DMA. */
     {
         ULONG W = 0;
         ULONG ProbeIs = 0;
+        ULONG TurIs = 0;
         ULONG Nexus = UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE);
         UFSHCI_UTRD *Utrd = Ext->Utrl;
         UFS_UCD *Ucd = Ext->Ucd;
@@ -692,13 +703,44 @@ UfsHwFindAdapter(
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
         KeMemoryBarrier();
 
+        /* A) Zero-data TEST UNIT READY (0x00, PrdtLength = 0) to isolate UTRL vs PRDT */
+        RtlZeroMemory(Ucd, sizeof(*Ucd));
+        RtlZeroMemory(Utrd, sizeof(*Utrd));
+        Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+        Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
+        Ucd->Cmd.Lun = 0;
+        Ucd->Cmd.TaskTag = 1;
+        Utrd->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_NONE;
+        Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
+        Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+        Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+        Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
+        Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
+        Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+        Utrd->PrdtLength = 0;
+        KeMemoryBarrier();
+        UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
+        KeMemoryBarrier();
+        UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
+        UfsWaitSlotComplete(Ext, &TurIs);
+        KeMemoryBarrier();
+        UfsRegSetDword(L"TurIs", TurIs);
+        UfsRegSetDword(L"TurDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+        UfsRegSetDword(L"TurOcs", Utrd->Dw2);
+        if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) != 0U) {
+            UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
+            StorPortStallExecution(100);
+        }
+
+        /* B) 36-byte INQUIRY (0x12, PrdtLength = 1) */
         RtlZeroMemory(Ucd, sizeof(*Ucd));
         RtlZeroMemory(Utrd, sizeof(*Utrd));
         RtlZeroMemory(B, 64);
         Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
         Ucd->Cmd.Flags = UPIU_CMD_FLAGS_READ;
         Ucd->Cmd.Lun = 0;
-        Ucd->Cmd.TaskTag = 1;
+        Ucd->Cmd.TaskTag = 2;
         WriteBe32(Ucd->Cmd.ExpectedDataLen, 36);
         Ucd->Cmd.Cdb[0] = 0x12; /* INQUIRY */
         Ucd->Cmd.Cdb[4] = 36;
@@ -724,6 +766,7 @@ UfsHwFindAdapter(
 
         UfsWaitSlotComplete(Ext, &ProbeIs);
         KeMemoryBarrier();
+        UfsRegSetDword(L"ProbeHcs", UfsRead32(Ext, UFSHCI_REG_HCS));
         UfsRegSetDword(L"ProbeIs", ProbeIs);
         UfsRegSetDword(L"ProbeDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
         UfsRegSetDword(L"ProbeOcs", Utrd->Dw2);
