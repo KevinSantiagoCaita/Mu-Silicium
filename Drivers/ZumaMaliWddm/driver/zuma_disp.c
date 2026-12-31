@@ -111,8 +111,10 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
 {
   SIZE_T  FrameBytes;
   ULONG   RowBytes;
+  ULONG   SrcPitch = 0;
   PUCHAR  SrcBase = NULL;
   PUCHAR  DstBase;
+  HANDLE  SrcAlloc = NULL;
   ULONG   i;
 
   if (Disp->FbVa == NULL || !Disp->Visible || OffsetBytes == (ULONG64)-1LL) {
@@ -120,10 +122,7 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
   }
 
   RowBytes = Disp->Width * 4u;
-  FrameBytes = (SIZE_T)Disp->Pitch * (SIZE_T)Disp->Height;
-  if (FrameBytes > Disp->FbSize) {
-    FrameBytes = Disp->FbSize;
-  }
+  FrameBytes = (SIZE_T)RowBytes * (SIZE_T)Disp->Height;
 
   ExAcquireFastMutex(&Disp->SlotLock);
   for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
@@ -133,32 +132,52 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
     }
     if (OffsetBytes >= S->OffsetBytes) {
       ULONG64 Delta = OffsetBytes - S->OffsetBytes;
-      if (Delta + (ULONG64)((SIZE_T)RowBytes * (SIZE_T)Disp->Height) <= (ULONG64)S->SizeBytes) {
-        SrcBase = (PUCHAR)S->KernelVa + Delta;
-        break;
-      }
-      /* Fallback: accept if slot covers at least one scanline-packed frame */
-      if (Delta < (ULONG64)S->SizeBytes && (S->SizeBytes - (SIZE_T)Delta) >= FrameBytes) {
-        SrcBase = (PUCHAR)S->KernelVa + Delta;
-        break;
+      if (Delta < (ULONG64)S->SizeBytes) {
+        ZUMA_DISP_ALLOC_INFO Ai;
+        ULONG CandPitch = RowBytes;
+        ULONG64 Needed;
+        if (S->hAllocation != NULL && NT_SUCCESS(RkgAllocQueryZuma(S->hAllocation, Disp->Dev, &Ai))) {
+          if (Ai.Pitch >= RowBytes && Ai.Pitch <= 64u * 1024u) {
+            CandPitch = Ai.Pitch;
+          }
+        }
+        Needed = (ULONG64)(Disp->Height - 1u) * (ULONG64)CandPitch + (ULONG64)RowBytes;
+        if (Delta + Needed <= (ULONG64)S->SizeBytes) {
+          SrcBase = (PUCHAR)S->KernelVa + Delta;
+          SrcPitch = CandPitch;
+          SrcAlloc = S->hAllocation;
+          break;
+        }
+        /* Fallback: accept if slot covers at least one scanline-packed frame */
+        if (Delta + (ULONG64)FrameBytes <= (ULONG64)S->SizeBytes) {
+          SrcBase = (PUCHAR)S->KernelVa + Delta;
+          SrcPitch = RowBytes;
+          SrcAlloc = S->hAllocation;
+          break;
+        }
       }
     }
   }
 
   if (SrcBase != NULL) {
+    LONG Copies;
     DstBase = (PUCHAR)Disp->FbVa;
-    if (Disp->Pitch == RowBytes) {
+    if (SrcPitch == Disp->Pitch && Disp->Pitch == RowBytes) {
       RtlCopyMemory(DstBase, SrcBase, (SIZE_T)RowBytes * (SIZE_T)Disp->Height);
     } else {
       ULONG y;
       for (y = 0; y < Disp->Height; y++) {
         RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
-                      SrcBase + (SIZE_T)y * RowBytes,
+                      SrcBase + (SIZE_T)y * SrcPitch,
                       RowBytes);
       }
     }
     KeMemoryBarrier();
-    InterlockedIncrement(&Disp->CopyCount);
+    Copies = InterlockedIncrement(&Disp->CopyCount);
+    if (Copies <= 8 || (Copies % 600) == 0) {
+      GpuLog('I', "zumadisp: copy #%ld off=0x%llx alloc=%p srcPitch=%u dstPitch=%u %ux%u",
+             Copies, OffsetBytes, SrcAlloc, SrcPitch, Disp->Pitch, Disp->Width, Disp->Height);
+    }
   } else {
     LONG Miss = InterlockedIncrement(&Disp->CopyMissCount);
     if (Miss <= 8 || (Miss % 256) == 0) {
@@ -364,7 +383,7 @@ ZumaDispFlipWorker (_In_ PVOID Context)
       LONG64  Off = InterlockedCompareExchange64(&Disp->PendingOffset, 0, 0);
       if (Seq != Disp->FlippedSeq) {
         Disp->FlippedSeq = Seq;
-        if (Off > 0) {
+        if (Off >= 0) {
           ZumaDispCopyFrame(Disp, (ULONG64)Off);
         }
       }
