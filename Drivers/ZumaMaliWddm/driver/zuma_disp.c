@@ -208,14 +208,48 @@ ZumaDispCopyLatestFrame (_Inout_ PZUMA_DISP Disp)
   ExReleaseFastMutex(&Disp->SlotLock);
 }
 
+static BOOLEAN
+ZumaDispReadSlotBytes (_In_ ZUMA_DISP_SLOT *S, _In_ ULONG64 ByteOffset, _Out_writes_bytes_(Len) PVOID Dst, _In_ ULONG Len)
+{
+  PPFN_NUMBER Pfn;
+  ULONG64     PageIndex;
+  ULONG       PageOff;
+  SIZE_T      Total = (SIZE_T)S->MdlOffsetBytes + (SIZE_T)ByteOffset;
+
+  if (S->Mdl == NULL) {
+    return FALSE;
+  }
+  Pfn = MmGetMdlPfnArray(S->Mdl);
+  if (Pfn == NULL) {
+    return FALSE;
+  }
+  PageIndex = (ULONG64)(Total >> PAGE_SHIFT);
+  PageOff = (ULONG)(Total & (PAGE_SIZE - 1u));
+  while (Len != 0) {
+    ULONG Chunk = PAGE_SIZE - PageOff;
+    PHYSICAL_ADDRESS Pa;
+    SIZE_T Done = 0;
+    if (Chunk > Len) { Chunk = Len; }
+    Pa.QuadPart = ((ULONG64)Pfn[PageIndex] << PAGE_SHIFT) + PageOff;
+    if (!NT_SUCCESS(MmCopyMemory(Dst, Pa, Chunk, MM_COPY_MEMORY_PHYSICAL, &Done)) || Done != Chunk) {
+      return FALSE;
+    }
+    Dst = (PUCHAR)Dst + Chunk;
+    Len -= Chunk;
+    PageIndex++;
+    PageOff = 0;
+  }
+  return TRUE;
+}
+
 static VOID
 ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
 {
   HANDLE  Active = (HANDLE)(ULONG_PTR)InterlockedCompareExchange64(&Disp->ActiveAlloc, 0, 0);
   SIZE_T  FrameBytes;
   ULONG   RowBytes;
-  ULONG   SrcPitch;
-  PUCHAR  SrcBase = NULL;
+  ULONG   SrcPitch = 0;
+  PUCHAR  RowBuf = NULL;
   ULONG   i;
   static volatile LONG CopyLog = 0;
 
@@ -224,40 +258,47 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
   }
   RowBytes = Disp->Width * 4u;
   FrameBytes = (SIZE_T)RowBytes * (SIZE_T)Disp->Height;
-  SrcPitch = RowBytes;
+  RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, RowBytes, 'ZmdC');
+  if (RowBuf == NULL) {
+    return;
+  }
   ExAcquireFastMutex(&Disp->SlotLock);
   for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
     ZUMA_DISP_SLOT *S = &Disp->Slots[i];
-    if (S->Active && S->KernelVa != NULL && S->hAllocation == Active && S->OffsetBytes == 0 &&
+    if (S->Active && S->Mdl != NULL && S->hAllocation == Active && S->OffsetBytes == 0 &&
         S->SizeBytes >= FrameBytes) {
-      SrcBase = (PUCHAR)S->KernelVa;
-      SrcPitch = (ULONG)(S->SizeBytes / Disp->Height);
+      ULONG  Pitch = (ULONG)(S->SizeBytes / Disp->Height);
+      ULONG  y;
+      BOOLEAN Ok = TRUE;
+      ULONG  FirstPix = 0, MidPix = 0;
+      if (Pitch < RowBytes || Pitch > 64u * 1024u) {
+        Pitch = RowBytes;
+      }
+      for (y = 0; y < Disp->Height; y++) {
+        if (!ZumaDispReadSlotBytes(S, (ULONG64)y * Pitch, RowBuf, RowBytes)) {
+          Ok = FALSE;
+          break;
+        }
+        if (y == 0) { FirstPix = *(PULONG)RowBuf; }
+        if (y == Disp->Height / 2) { MidPix = *(PULONG)RowBuf; }
+        RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
+      }
+      if (Ok) {
+        KeMemoryBarrier();
+        InterlockedIncrement(&Disp->CopyCount);
+        {
+          LONG N = InterlockedIncrement(&CopyLog);
+          if (N <= 4 || (N % 600) == 0) {
+            GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p srcPitch=%u first=0x%08x mid=0x%08x",
+                   N, Active, Pitch, FirstPix, MidPix);
+          }
+        }
+      }
       break;
     }
   }
-  if (SrcBase != NULL) {
-    PUCHAR DstBase = (PUCHAR)Disp->FbVa;
-    ULONG  y;
-    if (SrcPitch < RowBytes || SrcPitch > 64u * 1024u) {
-      SrcPitch = RowBytes;
-    }
-    for (y = 0; y < Disp->Height; y++) {
-      RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
-                    SrcBase + (SIZE_T)y * SrcPitch, RowBytes);
-    }
-    KeMemoryBarrier();
-    InterlockedIncrement(&Disp->CopyCount);
-    {
-      LONG N = InterlockedIncrement(&CopyLog);
-      if (N <= 4 || (N % 600) == 0) {
-        PULONG Px = (PULONG)SrcBase;
-        PULONG Mid = (PULONG)(SrcBase + (SIZE_T)(Disp->Height / 2) * SrcPitch + (Disp->Width / 2) * 4u);
-        GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p srcPitch=%u first=0x%08x mid=0x%08x",
-               N, Active, SrcPitch, (Px != NULL) ? Px[0] : 0, (Mid != NULL) ? Mid[0] : 0);
-      }
-    }
-  }
   ExReleaseFastMutex(&Disp->SlotLock);
+  ExFreePool(RowBuf);
 }
 
 static VOID
