@@ -1233,6 +1233,21 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
   *NumberOfChildren = 1;
   GpuLog('I', "zumadisp: started OK pa=0x%llx va=%p %ux%u pitch=%u fbsize=0x%Ix",
          (ULONGLONG)Disp->FbPhys.QuadPart, Disp->FbVa, Disp->Width, Disp->Height, Disp->Pitch, Disp->FbSize);
+
+  if (Dev->Iface.DxgkCbIndicateChildStatus != NULL && Dev->DxgkDeviceHandle != NULL) {
+    DXGK_CHILD_STATUS ChildStatus;
+    NTSTATUS          CbSt;
+
+    RtlZeroMemory(&ChildStatus, sizeof(ChildStatus));
+    ChildStatus.Type = StatusConnection;
+    ChildStatus.ChildUid = ZUMA_DISP_CHILD_UID;
+    ChildStatus.HotPlug.Connected = TRUE;
+    CbSt = Dev->Iface.DxgkCbIndicateChildStatus(Dev->DxgkDeviceHandle, &ChildStatus);
+    GpuLog('I', "zumadisp: indicate child %u connected -> 0x%08x", ZUMA_DISP_CHILD_UID, CbSt);
+  } else {
+    GpuLog('W', "zumadisp: cannot indicate child status (cb=%p handle=%p)",
+           Dev->Iface.DxgkCbIndicateChildStatus, Dev->DxgkDeviceHandle);
+  }
   return STATUS_SUCCESS;
 }
 
