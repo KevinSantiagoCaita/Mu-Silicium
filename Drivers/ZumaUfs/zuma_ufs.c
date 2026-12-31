@@ -670,6 +670,73 @@ UfsHwFindAdapter(
     Ext->BounceVa = (PUCHAR)Ext->DmaVa + DmaOffsetBounce;
     Ext->BouncePa.QuadPart = Ext->DmaPa.QuadPart + DmaOffsetBounce;
 
+    /* One-shot PASSIVE_LEVEL INQUIRY probe on LUN 0 to verify real hardware DMA. */
+    {
+        ULONG W = 0;
+        ULONG ProbeIs = 0;
+        ULONG Nexus = UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE);
+        UFSHCI_UTRD *Utrd = Ext->Utrl;
+        UFS_UCD *Ucd = Ext->Ucd;
+        PUCHAR B = (PUCHAR)Ext->BounceVa;
+
+        UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+        UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
+        while ((UfsRead32(Ext, UFSHCI_REG_UTRLRSR) & 1U) != 0U && W < 10000U) {
+            StorPortStallExecution(1);
+            W++;
+        }
+        UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
+        UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
+        KeMemoryBarrier();
+        UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+        KeMemoryBarrier();
+
+        RtlZeroMemory(Ucd, sizeof(*Ucd));
+        RtlZeroMemory(Utrd, sizeof(*Utrd));
+        RtlZeroMemory(B, 64);
+        Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+        Ucd->Cmd.Flags = UPIU_CMD_FLAGS_READ;
+        Ucd->Cmd.Lun = 0;
+        Ucd->Cmd.TaskTag = 1;
+        WriteBe32(Ucd->Cmd.ExpectedDataLen, 36);
+        Ucd->Cmd.Cdb[0] = 0x12; /* INQUIRY */
+        Ucd->Cmd.Cdb[4] = 36;
+        Ucd->Prdt[0].BaseAddr = (ULONG)(Ext->BouncePa.QuadPart & 0xFFFFFFFFULL);
+        Ucd->Prdt[0].BaseAddrUpper = (ULONG)(Ext->BouncePa.QuadPart >> 32);
+        Ucd->Prdt[0].ByteCount = 35;
+
+        Utrd->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_FROM_DEVICE;
+        Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
+        Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+        Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+        Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
+        Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
+        Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+        Utrd->PrdtLength = 1;
+        KeMemoryBarrier();
+
+        UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
+        KeMemoryBarrier();
+        UfsRegSetDword(L"ProbeNexus", UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE));
+        UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
+
+        UfsWaitSlotComplete(Ext, &ProbeIs);
+        KeMemoryBarrier();
+        UfsRegSetDword(L"ProbeIs", ProbeIs);
+        UfsRegSetDword(L"ProbeDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+        UfsRegSetDword(L"ProbeOcs", Utrd->Dw2);
+        UfsRegSetDword(L"ProbeResp",
+                       (ULONG)Ucd->Resp.Response |
+                       ((ULONG)Ucd->Resp.Status << 8) |
+                       ((ULONG)Ucd->Resp.SenseData[2] << 16));
+        UfsRegSetDword(L"ProbeVend0",
+                       (ULONG)B[8] | ((ULONG)B[9] << 8) | ((ULONG)B[10] << 16) | ((ULONG)B[11] << 24));
+        UfsRegSetDword(L"ProbeVend1",
+                       (ULONG)B[12] | ((ULONG)B[13] << 8) | ((ULONG)B[14] << 16) | ((ULONG)B[15] << 24));
+    }
+
     return SP_RETURN_FOUND;
 }
 
