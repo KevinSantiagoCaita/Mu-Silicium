@@ -30,6 +30,7 @@ typedef struct _ZUMA_DISP_SLOT {
   PVOID   KernelVa;
   BOOLEAN Active;
   ULONG   MapSeq;
+  HANDLE  hAllocation;
 } ZUMA_DISP_SLOT;
 
 typedef struct _ZUMA_DISP {
@@ -59,6 +60,9 @@ typedef struct _ZUMA_DISP {
   KEVENT                    StopEvent;
   PKTHREAD                  FlipThread;
   HANDLE                    FlipThreadHandle;
+
+  /* Primary allocation handle from the latest MPO3 flip */
+  volatile LONG64           ActiveAlloc;
 
   /* Connector-change queue: one pending MonitorStatusConnected entry */
   volatile LONG             CchgPending;

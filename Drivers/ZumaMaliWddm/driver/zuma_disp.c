@@ -209,6 +209,50 @@ ZumaDispCopyLatestFrame (_Inout_ PZUMA_DISP Disp)
 }
 
 static VOID
+ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
+{
+  HANDLE  Active = (HANDLE)(ULONG_PTR)InterlockedCompareExchange64(&Disp->ActiveAlloc, 0, 0);
+  SIZE_T  FrameBytes;
+  ULONG   RowBytes;
+  PUCHAR  SrcBase = NULL;
+  ULONG   i;
+  static volatile LONG CopyLog = 0;
+
+  if (Active == NULL || Disp->FbVa == NULL) {
+    return;
+  }
+  RowBytes = Disp->Width * 4u;
+  FrameBytes = (SIZE_T)RowBytes * (SIZE_T)Disp->Height;
+  ExAcquireFastMutex(&Disp->SlotLock);
+  for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
+    ZUMA_DISP_SLOT *S = &Disp->Slots[i];
+    if (S->Active && S->KernelVa != NULL && S->hAllocation == Active && S->SizeBytes >= FrameBytes) {
+      SrcBase = (PUCHAR)S->KernelVa;
+      break;
+    }
+  }
+  if (SrcBase != NULL) {
+    PUCHAR DstBase = (PUCHAR)Disp->FbVa;
+    ULONG  y;
+    for (y = 0; y < Disp->Height; y++) {
+      RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
+                    SrcBase + (SIZE_T)y * RowBytes, RowBytes);
+    }
+    KeMemoryBarrier();
+    InterlockedIncrement(&Disp->CopyCount);
+    {
+      LONG N = InterlockedIncrement(&CopyLog);
+      if (N <= 4 || (N % 600) == 0) {
+        PULONG Px = (PULONG)SrcBase;
+        GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p first=0x%08x", N, Active,
+               (Px != NULL) ? Px[0] : 0);
+      }
+    }
+  }
+  ExReleaseFastMutex(&Disp->SlotLock);
+}
+
+static VOID
 ZumaDispFlipWorker (_In_ PVOID Context)
 {
   PZUMA_DISP Disp = (PZUMA_DISP)Context;
@@ -237,7 +281,7 @@ ZumaDispFlipWorker (_In_ PVOID Context)
         }
       }
     } else if (St == STATUS_TIMEOUT) {
-      /* period copy disabled: Blt Present writes the composed frame to FbVa */
+      ZumaDispCopyActiveAllocFrame(Disp);
     }
   }
 
@@ -320,7 +364,8 @@ ZumaDispPagingAperture (_Inout_ struct _GPU_DEVICE *Dev,
 
     ExAcquireFastMutex(&Disp->SlotLock);
     for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
-      if (Disp->Slots[i].Active && Disp->Slots[i].OffsetBytes == OffsetBytes) {
+      if (Disp->Slots[i].Active && Disp->Slots[i].OffsetBytes == OffsetBytes &&
+          Disp->Slots[i].hAllocation == A->MapApertureSegment.hAllocation) {
         FreeIdx = (LONG)i;
         break;
       }
@@ -336,21 +381,24 @@ ZumaDispPagingAperture (_Inout_ struct _GPU_DEVICE *Dev,
       Disp->Slots[FreeIdx].KernelVa = SlotVa;
       Disp->Slots[FreeIdx].Active = (SlotVa != NULL) ? TRUE : FALSE;
       Disp->Slots[FreeIdx].MapSeq = (ULONG)InterlockedIncrement(&Disp->MapCounter);
+      Disp->Slots[FreeIdx].hAllocation = A->MapApertureSegment.hAllocation;
     }
     ExReleaseFastMutex(&Disp->SlotLock);
 
     {
       LONG N = InterlockedIncrement(&Disp->MapCount);
       if (N <= 16) {
-        GpuLog('I', "zumadisp: map_aperture #%ld off=0x%llx size=0x%Ix mdl=%p va=%p slot=%ld",
-               N, OffsetBytes, SizeBytes, Mdl, SlotVa, FreeIdx);
+        GpuLog('I', "zumadisp: map_aperture #%ld off=0x%llx size=0x%Ix mdl=%p va=%p slot=%ld alloc=%p",
+               N, OffsetBytes, SizeBytes, Mdl, SlotVa, FreeIdx, A->MapApertureSegment.hAllocation);
       }
     }
   } else {
     ULONG64 OffsetBytes = (ULONG64)A->UnmapApertureSegment.OffsetInPages << PAGE_SHIFT;
+    HANDLE hAlloc = A->UnmapApertureSegment.hAllocation;
     ExAcquireFastMutex(&Disp->SlotLock);
     for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
-      if (Disp->Slots[i].Active && Disp->Slots[i].OffsetBytes == OffsetBytes) {
+      if (Disp->Slots[i].Active && Disp->Slots[i].OffsetBytes == OffsetBytes &&
+          (hAlloc == NULL || Disp->Slots[i].hAllocation == hAlloc)) {
         RtlZeroMemory(&Disp->Slots[i], sizeof(Disp->Slots[i]));
       }
     }
@@ -990,6 +1038,8 @@ ZumaDispSetVidPnSourceAddressWithMpo3 (_In_ CONST HANDLE hAdapter,
       pArgs->ppPlanes[0]->ContextCount > 0 &&
       pArgs->ppPlanes[0]->ppContextData != NULL &&
       pArgs->ppPlanes[0]->ppContextData[0] != NULL) {
+    HANDLE hAlloc = pArgs->ppPlanes[0]->ppContextData[0]->hAllocation;
+    InterlockedExchange64(&Dev->ZumaDisp->ActiveAlloc, (LONG64)(ULONG_PTR)hAlloc);
     return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->ppPlanes[0]->ppContextData[0]->SegmentAddress.QuadPart);
   }
   return STATUS_SUCCESS;

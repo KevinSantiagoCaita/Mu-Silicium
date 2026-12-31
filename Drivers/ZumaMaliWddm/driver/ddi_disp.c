@@ -620,7 +620,9 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
 #ifdef ZUMA_MALI_G715
   if (Disp == NULL && (P->Flags.Blt || P->Flags.ColorFill) &&
       C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
-    return ZumaDispPresentBlt(C->Dev, (C->Device != NULL) ? C->Device->hKmdProcess : NULL, P);
+    /* ZumaDisplay scanout is driven from the MPO3 flip primary allocation;
+       ignore small Blt/ColorFill presents (cursor/clear rects). */
+    return STATUS_SUCCESS;
   }
 #endif
 
