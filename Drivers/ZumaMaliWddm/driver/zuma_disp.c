@@ -1730,8 +1730,8 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
              Disp->DeconVa, Disp->DppL0Va, Disp->BackFbVa, (ULONGLONG)Disp->BackFbPhys.QuadPart);
     }
 
-    /* Allocate 48 MiB contiguous <4GB VRAM pool for zero-copy Segment 2 scanouts */
-    Disp->ScanPoolSize = 48u * 1024u * 1024u;
+    /* Allocate 96 MiB contiguous <4GB VRAM pool for zero-copy Segment 2 scanouts (fits 9x 1080x2400) */
+    Disp->ScanPoolSize = 96u * 1024u * 1024u;
     Disp->ScanPoolVa = MmAllocateContiguousMemorySpecifyCacheNode(
         Disp->ScanPoolSize, Low, High, Boundary, MmWriteCombined, MM_ANY_NODE_OK);
     if (Disp->ScanPoolVa != NULL) {
@@ -1741,11 +1741,25 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
         Disp->ScanPoolVa = NULL;
       } else {
         RtlZeroMemory(Disp->ScanPoolVa, Disp->ScanPoolSize);
-        GpuLog('I', "decon0.zerocopy: Segment 2 pool READY pa=0x%08x size=0x%Ix (48 MiB)",
-               Disp->ScanPoolPhys.LowPart, Disp->ScanPoolSize);
+        GpuLog('I', "decon0.zerocopy: Segment 2 pool READY pa=0x%08x size=0x%Ix (%Iu MiB)",
+               Disp->ScanPoolPhys.LowPart, Disp->ScanPoolSize, Disp->ScanPoolSize / (1024u * 1024u));
       }
     } else {
-      GpuLog('W', "decon0.zerocopy: failed to allocate 48 MiB contiguous <4GB Segment 2 pool");
+      GpuLog('W', "decon0.zerocopy: failed to allocate 96 MiB contiguous <4GB Segment 2 pool, trying 64 MiB");
+      Disp->ScanPoolSize = 64u * 1024u * 1024u;
+      Disp->ScanPoolVa = MmAllocateContiguousMemorySpecifyCacheNode(
+          Disp->ScanPoolSize, Low, High, Boundary, MmWriteCombined, MM_ANY_NODE_OK);
+      if (Disp->ScanPoolVa != NULL) {
+        Disp->ScanPoolPhys = MmGetPhysicalAddress(Disp->ScanPoolVa);
+        if (Disp->ScanPoolPhys.HighPart != 0) {
+          MmFreeContiguousMemorySpecifyCache(Disp->ScanPoolVa, Disp->ScanPoolSize, MmWriteCombined);
+          Disp->ScanPoolVa = NULL;
+        } else {
+          RtlZeroMemory(Disp->ScanPoolVa, Disp->ScanPoolSize);
+          GpuLog('I', "decon0.zerocopy: Segment 2 pool READY pa=0x%08x size=0x%Ix (%Iu MiB)",
+                 Disp->ScanPoolPhys.LowPart, Disp->ScanPoolSize, Disp->ScanPoolSize / (1024u * 1024u));
+        }
+      }
     }
   }
 
