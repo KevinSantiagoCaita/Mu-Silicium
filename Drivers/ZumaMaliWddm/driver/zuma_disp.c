@@ -337,7 +337,7 @@ ZumaDispQueryChildRelations (_In_ CONST PVOID MiniportDeviceContext,
   RtlZeroMemory(ChildRelations, ChildRelationsSize);
 
   ChildRelations[0].ChildDeviceType = TypeVideoOutput;
-  ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_INTERNAL;
+  ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_HDMI;
   ChildRelations[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
   ChildRelations[0].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
   ChildRelations[0].ChildCapabilities.HpdAwareness = HpdAwarenessAlwaysConnected;
@@ -350,6 +350,11 @@ ZumaDispQueryChildRelations (_In_ CONST PVOID MiniportDeviceContext,
       ChildRelations[i].ChildDeviceType = TypeUninitialized;
     }
   }
+  GpuLog('I', "zumadisp: QueryChildRelations size=%u count=%u uid=%u type=%u tech=%u hpd=%u",
+         ChildRelationsSize, Count, ChildRelations[0].ChildUid,
+         (ULONG)ChildRelations[0].ChildDeviceType,
+         (ULONG)ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology,
+         (ULONG)ChildRelations[0].ChildCapabilities.HpdAwareness);
   return STATUS_SUCCESS;
 }
 
@@ -364,6 +369,7 @@ ZumaDispQueryChildStatus (_In_ CONST PVOID MiniportDeviceContext,
   if (ChildStatus == NULL) {
     return STATUS_INVALID_PARAMETER;
   }
+  GpuLog('I', "zumadisp: QueryChildStatus uid=%u type=%u", ChildStatus->ChildUid, (ULONG)ChildStatus->Type);
   if (ChildStatus->ChildUid != ZUMA_DISP_CHILD_UID) {
     return STATUS_INVALID_PARAMETER;
   }
