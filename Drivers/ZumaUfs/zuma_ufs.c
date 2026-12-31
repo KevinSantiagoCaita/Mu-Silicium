@@ -729,6 +729,39 @@ UfsHwFindAdapter(
     UfsRegSetDword(L"Vs1134", UfsRead32(Ext, 0x1134U));
     UfsRegSetDword(L"Vs1138", UfsRead32(Ext, 0x1138U));
     UfsRegSetDword(L"Vs1148", UfsRead32(Ext, 0x1148U));
+    UfsRegSetDword(L"Vs1170", UfsRead32(Ext, 0x1170U));
+    UfsRegSetDword(L"Vs1174", UfsRead32(Ext, 0x1174U));
+    UfsRegSetDword(L"Vs1178", UfsRead32(Ext, 0x1178U));
+    UfsRegSetDword(L"Vs117C", UfsRead32(Ext, 0x117CU));
+    UfsRegSetDword(L"Vs1180", UfsRead32(Ext, 0x1180U));
+    UfsRegSetDword(L"Vs1184", UfsRead32(Ext, 0x1184U));
+    UfsRegSetDword(L"Vs1188", UfsRead32(Ext, 0x1188U));
+    UfsRegSetDword(L"Vs118C", UfsRead32(Ext, 0x118CU));
+
+    /* Read-only snapshot of SYSREG_UFS (0x13020000) to check shareability / isolation */
+    {
+        PHYSICAL_ADDRESS SysPa;
+        PUCHAR SysVa;
+        SysPa.QuadPart = 0x13020000ULL;
+        SysVa = (PUCHAR)MmMapIoSpace(SysPa, 0x1000UL, MmNonCached);
+        if (SysVa != NULL) {
+            UfsRegSetDword(L"Sys700", READ_REGISTER_ULONG((PULONG)(SysVa + 0x700U)));
+            UfsRegSetDword(L"Sys704", READ_REGISTER_ULONG((PULONG)(SysVa + 0x704U)));
+            UfsRegSetDword(L"Sys708", READ_REGISTER_ULONG((PULONG)(SysVa + 0x708U)));
+            UfsRegSetDword(L"Sys710", READ_REGISTER_ULONG((PULONG)(SysVa + 0x710U)));
+            UfsRegSetDword(L"Sys714", READ_REGISTER_ULONG((PULONG)(SysVa + 0x714U)));
+            UfsRegSetDword(L"Sys718", READ_REGISTER_ULONG((PULONG)(SysVa + 0x718U)));
+            UfsRegSetDword(L"Sys720", READ_REGISTER_ULONG((PULONG)(SysVa + 0x720U)));
+            UfsRegSetDword(L"Sys724", READ_REGISTER_ULONG((PULONG)(SysVa + 0x724U)));
+            UfsRegSetDword(L"Sys728", READ_REGISTER_ULONG((PULONG)(SysVa + 0x728U)));
+            UfsRegSetDword(L"Sys730", READ_REGISTER_ULONG((PULONG)(SysVa + 0x730U)));
+            UfsRegSetDword(L"Sys000", READ_REGISTER_ULONG((PULONG)(SysVa + 0x000U)));
+            UfsRegSetDword(L"Sys004", READ_REGISTER_ULONG((PULONG)(SysVa + 0x004U)));
+            MmUnmapIoSpace(SysVa, 0x1000UL);
+        } else {
+            UfsRegSetDword(L"Sys700", 0xDEAD0001U);
+        }
+    }
 
     /* One-shot PASSIVE_LEVEL INQUIRY probe on LUN 0 to verify real hardware DMA. */
     {
