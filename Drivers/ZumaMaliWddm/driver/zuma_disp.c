@@ -1088,8 +1088,34 @@ ZumaDispQueryConnectionChange (_In_ CONST HANDLE hAdapter, IN_PDXGKARG_QUERYCONN
 static NTSTATUS
 ZumaDispDisplayDetectControl (_In_ CONST HANDLE hAdapter, IN_CONST_PDXGKARG_DISPLAYDETECTCONTROL pArgs)
 {
-  UNREFERENCED_PARAMETER(hAdapter);
-  UNREFERENCED_PARAMETER(pArgs);
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
+  PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  ULONG               Type;
+  ULONG               Target;
+
+  if (Disp == NULL || pArgs == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  Type = (ULONG)pArgs->Type;
+  Target = (ULONG)pArgs->TargetId;
+  GpuLog('I', "zumadisp: detect control type=%u target=%u nonDestructive=%u",
+         Type, Target, (ULONG)pArgs->NonDestructiveOnly);
+  if (Type == 0u || Type > 4u) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (Type == 1u && Target != ZUMA_DISP_CHILD_UID) { /* DXGK_DDCT_POLLONE */
+    return STATUS_INVALID_PARAMETER;
+  }
+  /* DXGK_DDCT_POLLONE=1, POLLALL=2, ENABLEHPD=3: report monitor connected.
+     DISABLEHPD=4 leaves the already queued change alone. */
+  if (Type >= 1u && Type <= 3u) {
+    InterlockedExchange(&Disp->CchgPendingStatus, 10L); /* MonitorStatusConnected */
+    InterlockedExchange(&Disp->CchgPending, 1);
+    if (Dev->Iface.DxgkCbIndicateConnectorChange != NULL && Dev->DxgkDeviceHandle != NULL) {
+      NTSTATUS St = Dev->Iface.DxgkCbIndicateConnectorChange(Dev->DxgkDeviceHandle);
+      GpuLog('I', "zumadisp: detect control queued connected, indicate connector change -> 0x%08x", St);
+    }
+  }
   return STATUS_SUCCESS;
 }
 
@@ -1308,15 +1334,6 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
            Dev->Iface.DxgkCbIndicateChildStatus, Dev->DxgkDeviceHandle);
   }
 
-  InterlockedExchange(&Disp->CchgPendingStatus, 10L); /* MonitorStatusConnected (C enum is C++ only) */
-  InterlockedExchange(&Disp->CchgPending, 1);
-  if (Dev->Iface.DxgkCbIndicateConnectorChange != NULL && Dev->DxgkDeviceHandle != NULL) {
-    NTSTATUS CcSt = Dev->Iface.DxgkCbIndicateConnectorChange(Dev->DxgkDeviceHandle);
-    GpuLog('I', "zumadisp: indicate connector change (connected) -> 0x%08x", CcSt);
-  } else {
-    GpuLog('W', "zumadisp: cannot indicate connector change (cb=%p handle=%p)",
-           Dev->Iface.DxgkCbIndicateConnectorChange, Dev->DxgkDeviceHandle);
-  }
   return STATUS_SUCCESS;
 }
 
