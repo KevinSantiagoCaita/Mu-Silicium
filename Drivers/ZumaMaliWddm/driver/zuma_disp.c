@@ -214,6 +214,7 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
   HANDLE  Active = (HANDLE)(ULONG_PTR)InterlockedCompareExchange64(&Disp->ActiveAlloc, 0, 0);
   SIZE_T  FrameBytes;
   ULONG   RowBytes;
+  ULONG   SrcPitch;
   PUCHAR  SrcBase = NULL;
   ULONG   i;
   static volatile LONG CopyLog = 0;
@@ -223,20 +224,26 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
   }
   RowBytes = Disp->Width * 4u;
   FrameBytes = (SIZE_T)RowBytes * (SIZE_T)Disp->Height;
+  SrcPitch = RowBytes;
   ExAcquireFastMutex(&Disp->SlotLock);
   for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
     ZUMA_DISP_SLOT *S = &Disp->Slots[i];
-    if (S->Active && S->KernelVa != NULL && S->hAllocation == Active && S->SizeBytes >= FrameBytes) {
+    if (S->Active && S->KernelVa != NULL && S->hAllocation == Active && S->OffsetBytes == 0 &&
+        S->SizeBytes >= FrameBytes) {
       SrcBase = (PUCHAR)S->KernelVa;
+      SrcPitch = (ULONG)(S->SizeBytes / Disp->Height);
       break;
     }
   }
   if (SrcBase != NULL) {
     PUCHAR DstBase = (PUCHAR)Disp->FbVa;
     ULONG  y;
+    if (SrcPitch < RowBytes || SrcPitch > 64u * 1024u) {
+      SrcPitch = RowBytes;
+    }
     for (y = 0; y < Disp->Height; y++) {
       RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
-                    SrcBase + (SIZE_T)y * RowBytes, RowBytes);
+                    SrcBase + (SIZE_T)y * SrcPitch, RowBytes);
     }
     KeMemoryBarrier();
     InterlockedIncrement(&Disp->CopyCount);
@@ -244,8 +251,9 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
       LONG N = InterlockedIncrement(&CopyLog);
       if (N <= 4 || (N % 600) == 0) {
         PULONG Px = (PULONG)SrcBase;
-        GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p first=0x%08x", N, Active,
-               (Px != NULL) ? Px[0] : 0);
+        PULONG Mid = (PULONG)(SrcBase + (SIZE_T)(Disp->Height / 2) * SrcPitch + (Disp->Width / 2) * 4u);
+        GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p srcPitch=%u first=0x%08x mid=0x%08x",
+               N, Active, SrcPitch, (Px != NULL) ? Px[0] : 0, (Mid != NULL) ? Mid[0] : 0);
       }
     }
   }
