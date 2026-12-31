@@ -1308,7 +1308,7 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
            Dev->Iface.DxgkCbIndicateChildStatus, Dev->DxgkDeviceHandle);
   }
 
-  InterlockedExchange(&Disp->CchgPendingStatus, (LONG)MonitorStatusConnected);
+  InterlockedExchange(&Disp->CchgPendingStatus, 10L); /* MonitorStatusConnected (C enum is C++ only) */
   InterlockedExchange(&Disp->CchgPending, 1);
   if (Dev->Iface.DxgkCbIndicateConnectorChange != NULL && Dev->DxgkDeviceHandle != NULL) {
     NTSTATUS CcSt = Dev->Iface.DxgkCbIndicateConnectorChange(Dev->DxgkDeviceHandle);
