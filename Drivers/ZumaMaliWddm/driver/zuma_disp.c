@@ -209,29 +209,19 @@ ZumaDispCopyLatestFrame (_Inout_ PZUMA_DISP Disp)
 }
 
 static BOOLEAN
-ZumaDispReadSlotBytes (_In_ ZUMA_DISP_SLOT *S, _In_ ULONG64 ByteOffset, _Out_writes_bytes_(Len) PVOID Dst, _In_ ULONG Len)
+ZumaDispReadPfnBytes (_In_ PPFN_NUMBER Pfn, _In_ ULONG64 ByteOffset, _Out_writes_bytes_(Len) PVOID Dst, _In_ ULONG Len)
 {
-  PPFN_NUMBER Pfn;
-  ULONG64     PageIndex;
-  ULONG       PageOff;
-  SIZE_T      Total = (SIZE_T)S->MdlOffsetBytes + (SIZE_T)ByteOffset;
+  ULONG64 PageIndex = ByteOffset >> PAGE_SHIFT;
+  ULONG   PageOff = (ULONG)(ByteOffset & (PAGE_SIZE - 1u));
 
-  if (S->Mdl == NULL) {
-    return FALSE;
-  }
-  Pfn = MmGetMdlPfnArray(S->Mdl);
-  if (Pfn == NULL) {
-    return FALSE;
-  }
-  PageIndex = (ULONG64)(Total >> PAGE_SHIFT);
-  PageOff = (ULONG)(Total & (PAGE_SIZE - 1u));
   while (Len != 0) {
     ULONG Chunk = PAGE_SIZE - PageOff;
-    PHYSICAL_ADDRESS Pa;
+    MM_COPY_ADDRESS Src;
     SIZE_T Done = 0;
     if (Chunk > Len) { Chunk = Len; }
-    Pa.QuadPart = ((ULONG64)Pfn[PageIndex] << PAGE_SHIFT) + PageOff;
-    if (!NT_SUCCESS(MmCopyMemory(Dst, Pa, Chunk, MM_COPY_MEMORY_PHYSICAL, &Done)) || Done != Chunk) {
+    RtlZeroMemory(&Src, sizeof(Src));
+    Src.PhysicalAddress.QuadPart = (LONGLONG)(((ULONG64)Pfn[PageIndex] << PAGE_SHIFT) + PageOff);
+    if (!NT_SUCCESS(MmCopyMemory(Dst, Src, Chunk, MM_COPY_MEMORY_PHYSICAL, &Done)) || Done != Chunk) {
       return FALSE;
     }
     Dst = (PUCHAR)Dst + Chunk;
@@ -248,9 +238,13 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
   HANDLE  Active = (HANDLE)(ULONG_PTR)InterlockedCompareExchange64(&Disp->ActiveAlloc, 0, 0);
   SIZE_T  FrameBytes;
   ULONG   RowBytes;
-  ULONG   SrcPitch = 0;
+  ULONG   Pitch = 0;
+  ULONG64 BaseOff = 0;
+  ULONG   PagesNeeded = 0;
+  PPFN_NUMBER PfnBuf = NULL;
   PUCHAR  RowBuf = NULL;
   ULONG   i;
+  BOOLEAN Have = FALSE;
   static volatile LONG CopyLog = 0;
 
   if (Active == NULL || Disp->FbVa == NULL) {
@@ -259,7 +253,10 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
   RowBytes = Disp->Width * 4u;
   FrameBytes = (SIZE_T)RowBytes * (SIZE_T)Disp->Height;
   RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, RowBytes, 'ZmdC');
-  if (RowBuf == NULL) {
+  PfnBuf = (PPFN_NUMBER)ExAllocatePool2(POOL_FLAG_NON_PAGED, 4096u * sizeof(PFN_NUMBER), 'ZmdP');
+  if (RowBuf == NULL || PfnBuf == NULL) {
+    if (RowBuf != NULL) { ExFreePool(RowBuf); }
+    if (PfnBuf != NULL) { ExFreePool(PfnBuf); }
     return;
   }
   ExAcquireFastMutex(&Disp->SlotLock);
@@ -267,37 +264,55 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
     ZUMA_DISP_SLOT *S = &Disp->Slots[i];
     if (S->Active && S->Mdl != NULL && S->hAllocation == Active && S->OffsetBytes == 0 &&
         S->SizeBytes >= FrameBytes) {
-      ULONG  Pitch = (ULONG)(S->SizeBytes / Disp->Height);
-      ULONG  y;
-      BOOLEAN Ok = TRUE;
-      ULONG  FirstPix = 0, MidPix = 0;
-      if (Pitch < RowBytes || Pitch > 64u * 1024u) {
-        Pitch = RowBytes;
+      PPFN_NUMBER Pfn = MmGetMdlPfnArray(S->Mdl);
+      ULONG  P = (ULONG)(S->SizeBytes / Disp->Height);
+      if (P < RowBytes || P > 64u * 1024u) {
+        P = RowBytes;
       }
-      for (y = 0; y < Disp->Height; y++) {
-        if (!ZumaDispReadSlotBytes(S, (ULONG64)y * Pitch, RowBuf, RowBytes)) {
-          Ok = FALSE;
-          break;
-        }
-        if (y == 0) { FirstPix = *(PULONG)RowBuf; }
-        if (y == Disp->Height / 2) { MidPix = *(PULONG)RowBuf; }
-        RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
-      }
-      if (Ok) {
-        KeMemoryBarrier();
-        InterlockedIncrement(&Disp->CopyCount);
-        {
-          LONG N = InterlockedIncrement(&CopyLog);
-          if (N <= 4 || (N % 600) == 0) {
-            GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p srcPitch=%u first=0x%08x mid=0x%08x",
-                   N, Active, Pitch, FirstPix, MidPix);
-          }
+      if (Pfn != NULL) {
+        ULONG64 StartPage = (ULONG64)S->MdlOffsetBytes >> PAGE_SHIFT;
+        ULONG64 Span = (ULONG64)(Disp->Height - 1u) * P + RowBytes + (S->MdlOffsetBytes & (PAGE_SIZE - 1u));
+        ULONG Pages = (ULONG)((Span + PAGE_SIZE - 1u) >> PAGE_SHIFT);
+        if (Pages <= 4096u) {
+          RtlCopyMemory(PfnBuf, &Pfn[StartPage], (SIZE_T)Pages * sizeof(PFN_NUMBER));
+          Pitch = P;
+          BaseOff = (ULONG64)(S->MdlOffsetBytes & (PAGE_SIZE - 1u));
+          PagesNeeded = Pages;
+          Have = TRUE;
         }
       }
       break;
     }
   }
   ExReleaseFastMutex(&Disp->SlotLock);
+
+  if (Have) {
+    ULONG  y;
+    BOOLEAN Ok = TRUE;
+    ULONG  FirstPix = 0, MidPix = 0;
+    UNREFERENCED_PARAMETER(PagesNeeded);
+    for (y = 0; y < Disp->Height; y++) {
+      if (!ZumaDispReadPfnBytes(PfnBuf, BaseOff + (ULONG64)y * Pitch, RowBuf, RowBytes)) {
+        Ok = FALSE;
+        break;
+      }
+      if (y == 0) { FirstPix = *(PULONG)RowBuf; }
+      if (y == Disp->Height / 2) { MidPix = *(PULONG)RowBuf; }
+      RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
+    }
+    if (Ok) {
+      KeMemoryBarrier();
+      InterlockedIncrement(&Disp->CopyCount);
+      {
+        LONG N = InterlockedIncrement(&CopyLog);
+        if (N <= 4 || (N % 600) == 0) {
+          GpuLog('I', "zumadisp: alloc copy #%ld alloc=%p srcPitch=%u first=0x%08x mid=0x%08x",
+                 N, Active, Pitch, FirstPix, MidPix);
+        }
+      }
+    }
+  }
+  ExFreePool(PfnBuf);
   ExFreePool(RowBuf);
 }
 
