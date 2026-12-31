@@ -182,6 +182,14 @@ typedef struct _ZUMA_UFS_EXT {
     ULONG                   ReadsOk;
     ULONG                   ReadErrors;
     ULONG                   WritesBlocked;
+    ULONG                   CmdCount;
+    ULONG                   LastOp;
+    ULONG                   LastLun;
+    ULONG                   LastOcs;
+    ULONG                   LastResp;
+    ULONG                   LastScsi;
+    ULONG                   LastDbr;
+    ULONG                   LastSrbStatus;
     BOOLEAN                 UsedMmMap;
 } ZUMA_UFS_EXT, *PZUMA_UFS_EXT;
 
@@ -380,17 +388,26 @@ UfsExecuteReadOnlyCommand(
 
     if (!UfsWaitSlotComplete(Ext, &Is)) {
         Ext->LastIs = Is;
+        Ext->LastDbr = UfsRead32(Ext, UFSHCI_REG_UTRLDBR);
+        Ext->LastOcs = Utrd->Dw2;
+        Ext->LastResp = Ucd->Resp.Response;
+        Ext->LastScsi = Ucd->Resp.Status;
         Ext->ReadErrors++;
         ZU_LOG("cmd 0x%02x lun %u timeout/err IS=0x%08x DBR=0x%08x OCS=0x%08x",
-               Srb->Cdb[0], Srb->Lun, Is, UfsRead32(Ext, UFSHCI_REG_UTRLDBR), Utrd->Dw2);
+               Srb->Cdb[0], Srb->Lun, Is, Ext->LastDbr, Utrd->Dw2);
         UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
         Srb->SrbStatus = SRB_STATUS_TIMEOUT;
+        Ext->LastSrbStatus = Srb->SrbStatus;
         return FALSE;
     }
 
     KeMemoryBarrier();
     Ext->LastIs = Is;
+    Ext->LastDbr = UfsRead32(Ext, UFSHCI_REG_UTRLDBR);
     Ocs = Utrd->Dw2 & 0xFFU;
+    Ext->LastOcs = Utrd->Dw2;
+    Ext->LastResp = Ucd->Resp.Response;
+    Ext->LastScsi = Ucd->Resp.Status;
 
     if (Ocs != UFS_OCS_SUCCESS) {
         Ext->ReadErrors++;
@@ -610,6 +627,10 @@ UfsHwStartIo(
     case SRB_FUNCTION_EXECUTE_SCSI: {
         UCHAR Op = (Srb->CdbLength > 0) ? Srb->Cdb[0] : 0;
 
+        Ext->CmdCount++;
+        Ext->LastOp = Op;
+        Ext->LastLun = Srb->Lun;
+
         if (!Ext->HwReady) {
             Srb->SrbStatus = SRB_STATUS_NO_DEVICE;
             break;
@@ -692,6 +713,17 @@ UfsHwAdapterControl(
         return ScsiAdapterControlSuccess;
     }
     case ScsiStopAdapter:
+        UfsRegSetDword(L"CmdCount", Ext->CmdCount);
+        UfsRegSetDword(L"LastOp", Ext->LastOp);
+        UfsRegSetDword(L"LastLun", Ext->LastLun);
+        UfsRegSetDword(L"LastIs", Ext->LastIs);
+        UfsRegSetDword(L"LastDbr", Ext->LastDbr);
+        UfsRegSetDword(L"LastOcs", Ext->LastOcs);
+        UfsRegSetDword(L"LastResp", Ext->LastResp);
+        UfsRegSetDword(L"LastScsi", Ext->LastScsi);
+        UfsRegSetDword(L"ReadsOk", Ext->ReadsOk);
+        UfsRegSetDword(L"ReadErrors", Ext->ReadErrors);
+        UfsRegSetDword(L"WritesBlocked", Ext->WritesBlocked);
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
         Ext->HwReady = FALSE;
         return ScsiAdapterControlSuccess;
