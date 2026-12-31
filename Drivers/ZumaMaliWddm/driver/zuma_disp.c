@@ -404,6 +404,8 @@ ZumaDispFlipWorker (_In_ PVOID Context)
   PZUMA_DISP Disp = (PZUMA_DISP)Context;
   PVOID      WaitObjs[2];
 
+  LONGLONG   LastStatQpc = 0;
+
   KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY);
   WaitObjs[0] = &Disp->FlipEvent;
   WaitObjs[1] = &Disp->StopEvent;
@@ -426,8 +428,23 @@ ZumaDispFlipWorker (_In_ PVOID Context)
           ZumaDispCopyFrame(Disp, (ULONG64)Off);
         }
       }
-    } else if (St == STATUS_TIMEOUT) {
-      /* Disabled periodic ActiveAlloc overwrite: RkgDispBltExecute writes exact Dst rects in submission order. */
+    }
+    if (Disp->QpcFreq.QuadPart > 0) {
+      LARGE_INTEGER Now = KeQueryPerformanceCounter(NULL);
+      if (LastStatQpc == 0 || (Now.QuadPart - LastStatQpc) >= Disp->QpcFreq.QuadPart) {
+        ULONG Pa0 = (Disp->DppL0Va != NULL) ? READ_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040u)) : 0u;
+        ULONG Shd = (Disp->DppL0Va != NULL) ? READ_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0440u)) : 0u;
+        ULONG ShdUp = (Disp->DeconVa != NULL) ? READ_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050u)) : 0u;
+        LastStatQpc = Now.QuadPart;
+        GpuLog('I', "zdisp.stat: vsync=%ld hwirq=%ld flips=%ld zc=%ld copy=%ld miss=%ld pa0=0x%08x shd=0x%08x shdup=0x%08x",
+               InterlockedCompareExchange(&Disp->VsyncCount, 0, 0),
+               InterlockedCompareExchange(&Disp->HwVsyncIrqCount, 0, 0),
+               InterlockedCompareExchange(&Disp->FlipCount, 0, 0),
+               InterlockedCompareExchange(&Disp->ZeroCopyFlips, 0, 0),
+               InterlockedCompareExchange(&Disp->CopyCount, 0, 0),
+               InterlockedCompareExchange(&Disp->CopyMissCount, 0, 0),
+               Pa0, Shd, ShdUp);
+      }
     }
   }
 
