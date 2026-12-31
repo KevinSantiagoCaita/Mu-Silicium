@@ -1184,9 +1184,27 @@ ZumaDispSetVidPnSourceAddressWithMpo3 (_In_ CONST HANDLE hAdapter,
       pArgs->ppPlanes[0]->ContextCount > 0 &&
       pArgs->ppPlanes[0]->ppContextData != NULL &&
       pArgs->ppPlanes[0]->ppContextData[0] != NULL) {
+    PZUMA_DISP Disp = Dev->ZumaDisp;
     HANDLE hAlloc = pArgs->ppPlanes[0]->ppContextData[0]->hAllocation;
-    InterlockedExchange64(&Dev->ZumaDisp->ActiveAlloc, (LONG64)(ULONG_PTR)hAlloc);
-    return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->ppPlanes[0]->ppContextData[0]->SegmentAddress.QuadPart);
+    UINT SegId = pArgs->ppPlanes[0]->ppContextData[0]->SegmentId;
+    LONGLONG SegOff = pArgs->ppPlanes[0]->ppContextData[0]->SegmentAddress.QuadPart;
+    InterlockedExchange64(&Disp->ActiveAlloc, (LONG64)(ULONG_PTR)hAlloc);
+    if (SegId == 2u && Disp->ScanPoolVa != NULL && Disp->DeconVa != NULL && Disp->DppL0Va != NULL &&
+        Disp->ScanPoolPhys.HighPart == 0 && SegOff >= 0 && (SIZE_T)SegOff < Disp->ScanPoolSize) {
+      ULONG Phys32 = Disp->ScanPoolPhys.LowPart + (ULONG)SegOff;
+      LONG Zc = InterlockedIncrement(&Disp->ZeroCopyFlips);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0050), (1u << 31) | 4352u);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040), Phys32);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050), (1u << 31) | (1u << 5));
+      InterlockedExchange64(&Disp->ActivePrimaryAddr, SegOff);
+      InterlockedIncrement(&Disp->FlipCount);
+      if (Zc <= 12 || (Zc % 600) == 0) {
+        GpuLog('I', "decon0.zerocopy #%ld seg=2 off=0x%llx pa=0x%08x stride=4352",
+               Zc, (ULONG64)SegOff, Phys32);
+      }
+      return STATUS_SUCCESS;
+    }
+    return ZumaDispQueueFlip(Disp, SegOff);
   }
   return STATUS_SUCCESS;
 }
@@ -1628,6 +1646,24 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
       GpuLog('W', "decon0.hwflip: disabled (decon=%p l0=%p back=%p backPa=0x%llx)",
              Disp->DeconVa, Disp->DppL0Va, Disp->BackFbVa, (ULONGLONG)Disp->BackFbPhys.QuadPart);
     }
+
+    /* Allocate 48 MiB contiguous <4GB VRAM pool for zero-copy Segment 2 scanouts */
+    Disp->ScanPoolSize = 48u * 1024u * 1024u;
+    Disp->ScanPoolVa = MmAllocateContiguousMemorySpecifyCacheNode(
+        Disp->ScanPoolSize, Low, High, Boundary, MmWriteCombined, MM_ANY_NODE_OK);
+    if (Disp->ScanPoolVa != NULL) {
+      Disp->ScanPoolPhys = MmGetPhysicalAddress(Disp->ScanPoolVa);
+      if (Disp->ScanPoolPhys.HighPart != 0) {
+        MmFreeContiguousMemorySpecifyCache(Disp->ScanPoolVa, Disp->ScanPoolSize, MmWriteCombined);
+        Disp->ScanPoolVa = NULL;
+      } else {
+        RtlZeroMemory(Disp->ScanPoolVa, Disp->ScanPoolSize);
+        GpuLog('I', "decon0.zerocopy: Segment 2 pool READY pa=0x%08x size=0x%Ix (48 MiB)",
+               Disp->ScanPoolPhys.LowPart, Disp->ScanPoolSize);
+      }
+    } else {
+      GpuLog('W', "decon0.zerocopy: failed to allocate 48 MiB contiguous <4GB Segment 2 pool");
+    }
   }
 
   if (Dev->Iface.DxgkCbIndicateChildStatus != NULL && Dev->DxgkDeviceHandle != NULL) {
@@ -1674,11 +1710,16 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
   }
 
   if (Disp->HwFlipEnabled && Disp->DeconVa != NULL && Disp->DppL0Va != NULL && Disp->FbPhys.HighPart == 0) {
-    /* Always restore DECON0/DPUF0.L0 to UEFI GOP 0xFAC00000 before freeing back buffer */
+    /* Always restore DECON0/DPUF0.L0 to UEFI GOP 0xFAC00000 + auto stride before freeing buffers */
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0050), 0u);
     WRITE_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040), Disp->FbPhys.LowPart);
     WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050), (1u << 31) | (1u << 5));
-    KeStallExecutionProcessor(20000); /* wait >1 VBlank (20 ms) before freeing BackFbVa */
+    KeStallExecutionProcessor(20000); /* wait >1 VBlank (20 ms) before freeing contiguous buffers */
     Disp->HwFlipEnabled = FALSE;
+  }
+  if (Disp->ScanPoolVa != NULL) {
+    MmFreeContiguousMemorySpecifyCache(Disp->ScanPoolVa, Disp->ScanPoolSize, MmWriteCombined);
+    Disp->ScanPoolVa = NULL;
   }
   if (Disp->BackFbVa != NULL) {
     MmFreeContiguousMemorySpecifyCache(Disp->BackFbVa, Disp->FbSize, MmWriteCombined);

@@ -57,13 +57,17 @@ typedef struct _ZUMA_DISP {
   ULONG                     Height;
   ULONG                     Pitch;
 
-  /* Hardware DECON0 + DPUF0.L0 double-buffer page-flip */
+  /* Hardware DECON0 + DPUF0.L0 double-buffer & zero-copy Segment 2 scanout pool */
   PUCHAR                    DeconVa;
   PUCHAR                    DppL0Va;
   PVOID                     BackFbVa;
   PHYSICAL_ADDRESS          BackFbPhys;
   ULONG                     FrontBuf;
   BOOLEAN                   HwFlipEnabled;
+  PVOID                     ScanPoolVa;
+  PHYSICAL_ADDRESS          ScanPoolPhys;
+  SIZE_T                    ScanPoolSize;
+  volatile LONG             ZeroCopyFlips;
 
   /* Aperture segment 1 MDL mappings (PASSIVE_LEVEL, protected by SlotLock) */
   FAST_MUTEX                SlotLock;

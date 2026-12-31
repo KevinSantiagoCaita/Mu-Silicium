@@ -300,6 +300,19 @@ RkgPgPtePa (_In_ const PGPU_DEVICE Dev, _In_ const DXGK_PTE *In, _Out_ ULONG64 *
   if (In->Segment == RKG_SEG_APERTURE) {
     return (Dev->PgHooks->AperturePa(In->PageAddress, Pa, Why) != 0u) ? TRUE : FALSE;
   }
+#ifdef ZUMA_MALI_G715
+  if (In->Segment == 2u && Dev->ZumaDisp != NULL && Dev->ZumaDisp->ScanPoolVa != NULL) {
+    ULONG64 Off = (ULONG64)In->PageAddress << PAGE_SHIFT;
+    if (Off < (ULONG64)Dev->ZumaDisp->ScanPoolSize) {
+      *Pa = (ULONG64)Dev->ZumaDisp->ScanPoolPhys.QuadPart + Off;
+      return TRUE;
+    }
+    if (Why != NULL) {
+      *Why = "segment 2 offset out of bounds";
+    }
+    return FALSE;
+  }
+#endif
   if (In->Segment > RKG_SEG_APERTURE) {
     if (Why != NULL) {
       *Why = "unknown segment";

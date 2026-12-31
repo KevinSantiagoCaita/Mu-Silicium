@@ -877,6 +877,12 @@ RkgQaiQuerySegment4 (_In_ PGPU_DEVICE Dev, _In_reads_bytes_(InSize) const VOID *
   // 基址装不下 1 GiB 时按未就绪处理，报基址 0、256 MiB 的段。
   Ready = RkgQaiApertureReady(&VPlan, &ReadyWhy);
   Wanted = 1u;
+#ifdef ZUMA_MALI_G715
+  if (Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->ScanPoolVa != NULL &&
+      Dev->ZumaDisp->ScanPoolPhys.HighPart == 0 && Ready == 0u) {
+    Wanted = 2u;
+  }
+#endif
   // 首趟判据 = NbSegment == 0（文档）或 pSegmentDescriptor == NULL（COS）；仅写 NbSegment，不访问其它成员
   if (O->NbSegment == 0 || O->pSegmentDescriptor == NULL) {
     O->NbSegment = Wanted;
@@ -929,6 +935,26 @@ RkgQaiQuerySegment4 (_In_ PGPU_DEVICE Dev, _In_reads_bytes_(InSize) const VOID *
   D.CpuTranslatedAddress.QuadPart = 0;
   D.NumInvalidMemoryRanges = 0;   // Vpr*、NumUEFIFrameBufferRanges 全 0：没有视频保护区与硬件 DRM，段内没有要排除的范围
   RtlCopyMemory(Descs, &D, (SIZE_T)min(Stride, sizeof(D)));
+#ifdef ZUMA_MALI_G715
+  if (Count >= 2u && Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->ScanPoolVa != NULL &&
+      Dev->ZumaDisp->ScanPoolPhys.HighPart == 0) {
+    DXGK_SEGMENTDESCRIPTOR4 D2;
+    RtlZeroMemory(&D2, sizeof(D2));
+    D2.Flags.Aperture = 0;
+    D2.Flags.CpuVisible = 1;
+    D2.Flags.DirectFlip = 1;
+    D2.Flags.PopulatedFromSystemMemory = 0;
+    D2.Flags.PreservedDuringStandby = 1;
+    D2.Flags.PreservedDuringHibernate = 1;
+    D2.BaseAddress.QuadPart = 0;
+    D2.Size = Dev->ZumaDisp->ScanPoolSize;
+    D2.CommitLimit = Dev->ZumaDisp->ScanPoolSize;
+    D2.CpuTranslatedAddress = Dev->ZumaDisp->ScanPoolPhys;
+    RtlCopyMemory(Descs + Stride, &D2, (SIZE_T)min(Stride, sizeof(D2)));
+    GpuLog('I', "qai: segment 1 (zumadisp zero-copy VRAM) pa=0x%08x size=0x%Ix flags=0x%08X",
+           Dev->ZumaDisp->ScanPoolPhys.LowPart, Dev->ZumaDisp->ScanPoolSize, D2.Flags.Value);
+  }
+#endif
   GpuLog('I', "qai: segment 0 (aperture) flags 0x%08X keep 0x%03X (standby %u hibernate %u partial %u)",
          D.Flags.Value, Keep, D.Flags.PreservedDuringStandby, D.Flags.PreservedDuringHibernate,
          D.Flags.PartiallyPreservedDuringHibernate);

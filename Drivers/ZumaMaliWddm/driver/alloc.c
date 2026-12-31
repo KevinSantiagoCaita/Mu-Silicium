@@ -1135,6 +1135,26 @@ NTSTATUS APIENTRY RkgDxgkCreateAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXGKA
       // PermanentSysMem、Cached、AccessedPhysically 与 ExplicitResidencyNotification 都在这一步清掉
       Info->FlagsWddm2.Value = HistOut.FlagsWddm2;
     }
+#ifdef ZUMA_MALI_G715
+    if (Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->ScanPoolVa != NULL &&
+        !History && Std == NULL && A->Width == Dev->ZumaDisp->Width && A->Height == Dev->ZumaDisp->Height &&
+        A->Pitch >= Dev->ZumaDisp->Width * 4u && A->Pitch <= 8192u &&
+        A->Size <= 12ull * 1024ull * 1024ull) {
+      Seg = 2u;
+      Set = 0x2u;
+      Info->PreferredSegment.Value = 0;
+      Info->PreferredSegment.SegmentId0 = 2u;
+      Info->SupportedReadSegmentSet = 0x2u;
+      Info->SupportedWriteSegmentSet = 0x2u;
+      Info->EvictionSegmentSet = 0x1u;
+      Info->FlagsWddm2.CpuVisible = 0u;
+      Info->FlagsWddm2.PermanentSysMem = 0u;
+      Info->FlagsWddm2.Cached = 0u;
+      A->PreferredSeg = 2u;
+      GpuLog('I', "zumadisp: alloc %p -> ZERO-COPY Segment 2 (%ux%u pitch=%u size=0x%llx priv=0x%x)",
+             A, A->Width, A->Height, A->Pitch, A->Size, (ULONG)A->PrivFlags);
+    }
+#endif
 
     N = RkgAllocCount(Dev, RkgAllocAcctProcess(RKG_ALLOC_COUNT_CREATED, NULL, Process), RKG_ALLOC_COUNT_CREATED);
     A->Seq = N;
