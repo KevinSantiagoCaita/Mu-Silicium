@@ -638,20 +638,34 @@ UfsHwFindAdapter(
     DmaOffsetBounce = 8192U;
     Ext->DmaSize = DmaOffsetBounce + UFS_MAX_TRANSFER_BYTES;
 
-    Ext->DmaVa = StorPortGetUncachedExtension(Ext, ConfigInfo, Ext->DmaSize);
+    {
+        PHYSICAL_ADDRESS LoAddr;
+        PHYSICAL_ADDRESS HiAddr;
+        PHYSICAL_ADDRESS BoundAddr;
+        LoAddr.QuadPart = 0;
+        HiAddr.QuadPart = 0xFFFFFFFFULL;
+        BoundAddr.QuadPart = 4096;
+        Ext->DmaVa = MmAllocateContiguousMemorySpecifyCache(Ext->DmaSize, LoAddr, HiAddr, BoundAddr, MmNonCached);
+        UfsRegSetDword(L"AllocMode", (Ext->DmaVa != NULL) ? 2U : 0xE302U);
+    }
+    if (Ext->DmaVa == NULL) {
+        Ext->DmaVa = StorPortGetUncachedExtension(Ext, ConfigInfo, Ext->DmaSize);
+        UfsRegSetDword(L"AllocMode", (Ext->DmaVa != NULL) ? 1U : 0xE301U);
+    }
     UfsRegSetDword(L"AllocSt", (Ext->DmaVa != NULL) ? 0U : 0xE301U);
     if (Ext->DmaVa == NULL) {
         UfsRegSetDword(L"Stage", 0xE3);
-        ZU_LOG("StorPortGetUncachedExtension(%u) failed", Ext->DmaSize);
+        ZU_LOG("DMA alloc (%u) failed", Ext->DmaSize);
         return SP_RETURN_ERROR;
     }
 
     RtlZeroMemory(Ext->DmaVa, Ext->DmaSize);
     {
-        ULONG Len = 0;
-        Ext->DmaPa = StorPortGetPhysicalAddress(Ext, NULL, Ext->DmaVa, &Len);
+        PHYSICAL_ADDRESS Pa = MmGetPhysicalAddress(Ext->DmaVa);
+        Ext->DmaPa.QuadPart = Pa.QuadPart;
     }
     UfsRegSetDword(L"DmaPaLo", (ULONG)(Ext->DmaPa.QuadPart & 0xFFFFFFFFULL));
+    UfsRegSetDword(L"DmaPaHi", (ULONG)(Ext->DmaPa.QuadPart >> 32));
     if (Ext->DmaPa.QuadPart == 0) {
         UfsRegSetDword(L"Stage", 0xE4);
         ZU_LOG("StorPortGetPhysicalAddress returned 0");
@@ -679,6 +693,14 @@ UfsHwFindAdapter(
     UfsRegSetDword(L"Vs1114", UfsRead32(Ext, 0x1114U));
     UfsRegSetDword(L"Vs1160", UfsRead32(Ext, 0x1160U));
     UfsRegSetDword(L"Vs116C", UfsRead32(Ext, 0x116CU));
+    UfsRegSetDword(L"Vs1120", UfsRead32(Ext, 0x1120U));
+    UfsRegSetDword(L"Vs1124", UfsRead32(Ext, 0x1124U));
+    UfsRegSetDword(L"Vs1128", UfsRead32(Ext, 0x1128U));
+    UfsRegSetDword(L"Vs112C", UfsRead32(Ext, 0x112CU));
+    UfsRegSetDword(L"Vs1130", UfsRead32(Ext, 0x1130U));
+    UfsRegSetDword(L"Vs1134", UfsRead32(Ext, 0x1134U));
+    UfsRegSetDword(L"Vs1138", UfsRead32(Ext, 0x1138U));
+    UfsRegSetDword(L"Vs1148", UfsRead32(Ext, 0x1148U));
 
     /* One-shot PASSIVE_LEVEL INQUIRY probe on LUN 0 to verify real hardware DMA. */
     {
