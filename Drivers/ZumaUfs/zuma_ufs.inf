@@ -1,0 +1,68 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=SCSIAdapter
+ClassGuid={4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider=%ProviderName%
+DriverVer=12/31/2026,1.0.0.0
+CatalogFile=zuma_ufs.cat
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=Models,NTARM64.10.0...19041
+
+[Models.NTARM64.10.0...19041]
+%DeviceDesc%=ZumaUfs_Install,ACPI\ZUMAUFS0
+
+[ControlFlags]
+ExcludeFromSelect=*
+
+[ZumaUfs_Install.NT]
+CopyFiles=DriverCopy
+
+[ZumaUfs_Install.NT.Services]
+AddService=ZumaUfs,%SPSVCINST_ASSOCSERVICE%,ZumaUfs_Service,Miniport_EventLog
+
+[ZumaUfs_Service]
+DisplayName=%ServiceDesc%
+ServiceType=%SERVICE_KERNEL_DRIVER%
+StartType=%SERVICE_DEMAND_START%
+ErrorControl=%SERVICE_ERROR_NORMAL%
+ServiceBinary=%13%\ZumaUfs.sys
+LoadOrderGroup=SCSI Miniport
+AddReg=BusTypeScsi
+
+[DriverCopy]
+ZumaUfs.sys
+
+[SourceDisksNames]
+1=%DiskDesc%,,,
+
+[SourceDisksFiles]
+ZumaUfs.sys=1
+
+[DestinationDirs]
+DefaultDestDir=13
+DriverCopy=13
+
+[BusTypeScsi]
+HKR,"Parameters","BusType",%REG_DWORD%,1
+
+[Miniport_EventLog]
+AddReg=Miniport_EventLog_AddReg
+
+[Miniport_EventLog_AddReg]
+HKR,,EventMessageFile,%REG_EXPAND_SZ%,"%%SystemRoot%%\System32\IoLogMsg.dll"
+HKR,,TypesSupported,%REG_DWORD%,7
+
+[Strings]
+ProviderName="Mu-Silicium Pixel 8"
+ManufacturerName="Google"
+DeviceDesc="Google Tensor G3 UFS Host Controller (Read-Only)"
+ServiceDesc="Google Tensor G3 ZumaUfs Read-Only Storport Miniport"
+DiskDesc="ZumaUfs Driver Package"
+SPSVCINST_ASSOCSERVICE=0x00000002
+SERVICE_KERNEL_DRIVER=1
+SERVICE_DEMAND_START=3
+SERVICE_ERROR_NORMAL=1
+REG_EXPAND_SZ=0x00020000
+REG_DWORD=0x00010001

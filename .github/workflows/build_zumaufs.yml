@@ -1,0 +1,105 @@
+name: Build ZumaUfs ARM64 Driver
+
+on:
+  push:
+    branches: [ shiba ]
+    paths:
+      - 'Drivers/ZumaUfs/**'
+      - '.github/workflows/build_zumaufs.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Install WDK/SDK 10.0.26100 via NuGet
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path wdk_pkgs | Out-Null
+          if (-not (Get-Command nuget -ErrorAction SilentlyContinue)) {
+            choco install nuget.commandline -y --no-progress
+          }
+          nuget install Microsoft.Windows.WDK.ARM64 -Version 10.0.26100.6584 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP -Version 10.0.26100.1 -OutputDirectory wdk_pkgs -NonInteractive
+          nuget install Microsoft.Windows.SDK.CPP.arm64 -Version 10.0.26100.1 -OutputDirectory wdk_pkgs -NonInteractive
+
+      - name: Build and test-sign ZumaUfs (ARM64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $wdkPkg = Get-ChildItem "wdk_pkgs" -Directory -Filter "Microsoft.Windows.WDK.ARM64.*" | Select-Object -First 1
+          $sdkPkg = Get-ChildItem "wdk_pkgs" -Directory -Filter "Microsoft.Windows.SDK.CPP.*" | Where-Object { $_.Name -notmatch "arm64|x64|x86" } | Select-Object -First 1
+          if (-not $wdkPkg -or -not $sdkPkg) { throw "Missing NuGet WDK/SDK packages!" }
+
+          $ntddk = Get-ChildItem -Path $wdkPkg.FullName -Filter "ntddk.h" -Recurse | Where-Object { $_.FullName -match "\\km\\ntddk\.h$" } | Select-Object -First 1
+          $kmIncDir = $ntddk.DirectoryName
+          $kmCrtIncDir = "$kmIncDir\crt"
+          $wdkSharedDir = "$($ntddk.Directory.Parent.FullName)\shared"
+
+          $spec = Get-ChildItem -Path $sdkPkg.FullName -Filter "specstrings.h" -Recurse | Where-Object { $_.FullName -match "\\shared\\specstrings\.h$" } | Select-Object -First 1
+          $sdkSharedDir = $spec.DirectoryName
+
+          $storLib = Get-ChildItem -Path $wdkPkg.FullName -Filter "storport.lib" -Recurse | Where-Object { $_.FullName -match "\\km\\arm64\\" } | Select-Object -First 1
+          if (-not $storLib) { throw "storport.lib not found in WDK ARM64 package!" }
+          $kmLibDir = $storLib.DirectoryName
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio ARM64 C++ tools not found!" }
+          $cl = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Filter "cl.exe" -Recurse | Where-Object { $_.FullName -match "Hostx64\\arm64\\cl\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          $link = Join-Path $cl.DirectoryName "link.exe"
+          $msvcIncDir = Join-Path $cl.Directory.Parent.Parent.Parent.FullName "include"
+
+          $drvDir = "Drivers\ZumaUfs"
+          $objDir = "obj_ufs"
+          $outDir = "out_ufs"
+          New-Item -ItemType Directory -Force -Path $objDir, $outDir | Out-Null
+
+          & $cl.FullName /nologo /c /O2 /Oy- /Zi /W3 /wd4324 /GS- /kernel /TC /utf-8 `
+            /D_ARM64_ /D_WIN64 /DDBG=0 /DWINNT=1 /D_WIN32_WINNT=0x0A00 /DWINVER=0x0A00 /DNTDDI_VERSION=0x0A000010 `
+            /D_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1 `
+            "/I$kmIncDir" "/I$kmCrtIncDir" "/I$wdkSharedDir" "/I$sdkSharedDir" "/I$msvcIncDir" "/I$drvDir" `
+            "/Fo$objDir\zuma_ufs.obj" "/Fd$objDir\ZumaUfs.pdb" `
+            "$drvDir\zuma_ufs.c"
+          if ($LASTEXITCODE -ne 0) { throw "cl.exe failed with exit code $LASTEXITCODE" }
+
+          & $link /nologo /DRIVER /SUBSYSTEM:NATIVE /ENTRY:GsDriverEntry /MACHINE:ARM64 /RELEASE /OPT:REF /OPT:ICF /NODEFAULTLIB `
+            "/LIBPATH:$kmLibDir" `
+            "/OUT:$outDir\ZumaUfs.sys" `
+            "/PDB:$outDir\ZumaUfs.pdb" `
+            "$objDir\zuma_ufs.obj" `
+            ntoskrnl.lib hal.lib storport.lib BufferOverflowFastFailK.lib libcntpr.lib
+          if ($LASTEXITCODE -ne 0) { throw "link.exe failed with exit code $LASTEXITCODE" }
+
+          Copy-Item "$drvDir\zuma_ufs.inf" "$outDir\zuma_ufs.inf"
+
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Mu-Silicium ZumaUfs Test" -CertStoreLocation "Cert:\CurrentUser\My" -NotAfter (Get-Date).AddYears(5)
+          Export-Certificate -Cert $cert -FilePath "$outDir\zuma_ufs_test.cer" | Out-Null
+
+          $kitRoot = "C:\Program Files (x86)\Windows Kits\10"
+          $signtool = Get-ChildItem -Path "wdk_pkgs", "$kitRoot\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found!" }
+          & $signtool.FullName sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\ZumaUfs.sys"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for ZumaUfs.sys" }
+
+          $inf2cat = Get-ChildItem -Path "wdk_pkgs", "$kitRoot\bin" -Filter "inf2cat.exe" -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $inf2cat) { throw "inf2cat.exe not found!" }
+          & $inf2cat.FullName /driver:"$outDir" /os:10_VB_ARM64
+          if ($LASTEXITCODE -ne 0) { throw "inf2cat failed" }
+          & $signtool.FullName sign /v /s My /sha1 $cert.Thumbprint /fd SHA256 "$outDir\zuma_ufs.cat"
+          if ($LASTEXITCODE -ne 0) { throw "signtool failed for zuma_ufs.cat" }
+
+          Get-ChildItem $outDir
+
+      - name: Upload ZumaUfs ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZumaUfs-ARM64
+          path: out_ufs/*

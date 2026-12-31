@@ -1,0 +1,685 @@
+/*
+ * ZumaUfs: Minimal, STRICTLY READ-ONLY UFSHCI Storport Miniport Driver
+ * for Google Pixel 8 (shiba / Tensor G3 zuma, UFS @ 0x13200000).
+ *
+ * Design principles (v1):
+ *   1. Strictly READ-ONLY: all WRITE/UNMAP/FORMAT/MODE_SELECT commands return
+ *      CHECK CONDITION / DATA PROTECT (0x07 / 0x27 / 0x00) so Android/UFS
+ *      partitions can never be corrupted.
+ *   2. Non-destructive link adoption: relies on ABL's already-initialized
+ *      HS-Gear UFS link. Does NOT clear HCE, does NOT reset UniPro/PHY, and
+ *      does NOT alter clocks or power domains.
+ *   3. Bounded polling on UTRLDBR/IS: works reliably before wiring GIC SPI
+ *      interrupt routing in ACPI DSDT.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+#include <ntddk.h>
+#include <storport.h>
+#include <scsi.h>
+
+/* ---- Tensor G3 (zuma) UFS physical map ---- */
+#define ZUMA_UFS_HCI_PHYS         0x13200000ULL
+#define ZUMA_UFS_HCI_SIZE         0x00002000UL
+
+/* ---- Standard UFSHCI register offsets ---- */
+#define UFSHCI_REG_CAP            0x00U
+#define UFSHCI_REG_VER            0x08U
+#define UFSHCI_REG_IS             0x20U
+#define UFSHCI_REG_IE             0x24U
+#define UFSHCI_REG_HCS            0x30U
+#define UFSHCI_REG_HCE            0x34U
+#define UFSHCI_REG_UTRLBA         0x50U
+#define UFSHCI_REG_UTRLBAU        0x54U
+#define UFSHCI_REG_UTRLDBR        0x58U
+#define UFSHCI_REG_UTRLCLR        0x5CU
+#define UFSHCI_REG_UTRLRSR        0x60U
+#define UFSHCI_REG_UTMRLBA        0x70U
+#define UFSHCI_REG_UTMRLBAU       0x74U
+#define UFSHCI_REG_UTMRLRSR       0x80U
+
+#define UFSHCI_HCS_DP             (1U << 0)
+#define UFSHCI_HCS_UTRLRDY        (1U << 1)
+#define UFSHCI_HCS_UTMRLRDY       (1U << 2)
+#define UFSHCI_HCE_ENABLE         (1U << 0)
+#define UFSHCI_IS_UTRCS           (1U << 0)
+#define UFSHCI_IS_ERROR_MASK      ((1U << 7) | (1U << 8) | (1U << 9) | (1U << 11) | (1U << 16) | (1U << 17))
+
+/* ---- UFSHCI descriptor & UPIU definitions ---- */
+#define UFS_SLOT_COUNT            1U
+#define UFS_MAX_LUNS              8U
+#define UFS_MAX_PRDT_ENTRIES      128U
+#define UFS_MAX_TRANSFER_BYTES    (512U * 1024U)
+#define UFS_PRDT_MAX_CHUNK        (256U * 1024U)
+
+#define UPIU_TX_COMMAND           0x01U
+#define UPIU_TX_RESPONSE          0x21U
+#define UPIU_CMD_FLAGS_READ       0x40U
+#define UPIU_CMD_FLAGS_NONE       0x00U
+
+#define UFS_UTRD_CT_UFS_STORAGE   (1U << 28)
+#define UFS_UTRD_DD_NONE          (0U << 25)
+#define UFS_UTRD_DD_FROM_DEVICE   (2U << 25)
+
+#define UFS_OCS_SUCCESS           0x00U
+#define UFS_OCS_INVALID_VALUE     0xFFU
+
+#define UFS_UPIU_RESP_SUCCESS     0x00U
+#define UFS_UPIU_RESP_FAILURE     0x01U
+
+#define UFS_POLL_TIMEOUT_US       500000U  /* 500 ms */
+#define UFS_POLL_STEP_US          10U
+
+#define ZUMA_UFS_TAG              'sUfZ'
+
+#define ZU_LOG(fmt, ...) \
+    DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, "ZumaUfs: " fmt "\n", ##__VA_ARGS__)
+
+#pragma pack(push, 1)
+
+/* 32-byte UFS Transfer Request Descriptor (UTRD) */
+typedef struct _UFSHCI_UTRD {
+    ULONG   Dw0;            /* CT, DD, I */
+    ULONG   Dw1;            /* Reserved */
+    ULONG   Dw2;            /* OCS */
+    ULONG   Dw3;            /* Reserved */
+    ULONG   Ucba;           /* Command Descriptor Base Address (low, 128B aligned) */
+    ULONG   Ucbau;          /* Command Descriptor Base Address (high) */
+    USHORT  RespOffset;     /* Response UPIU Offset (in DWORDs) */
+    USHORT  RespLength;     /* Response UPIU Length (in DWORDs) */
+    USHORT  PrdtOffset;     /* PRDT Offset (in DWORDs) */
+    USHORT  PrdtLength;     /* PRDT Entry Count */
+} UFSHCI_UTRD;
+
+/* 16-byte Physical Region Description Table (PRDT) entry */
+typedef struct _UFSHCI_PRDT_ENTRY {
+    ULONG   BaseAddr;       /* 4-byte aligned physical address (low) */
+    ULONG   BaseAddrUpper;  /* high */
+    ULONG   Reserved;
+    ULONG   ByteCount;      /* (byte count - 1), max 256 KB per entry */
+} UFSHCI_PRDT_ENTRY;
+
+/* 32-byte Command UPIU */
+typedef struct _UFS_CMD_UPIU {
+    UCHAR   TransactionType;
+    UCHAR   Flags;
+    UCHAR   Lun;
+    UCHAR   TaskTag;
+    UCHAR   CmdSetType;
+    UCHAR   Reserved1[3];
+    UCHAR   EhsLength;
+    UCHAR   Reserved2;
+    UCHAR   DataSegLenHi;
+    UCHAR   DataSegLenLo;
+    UCHAR   ExpectedDataLen[4]; /* Big-endian */
+    UCHAR   Cdb[16];
+} UFS_CMD_UPIU;
+
+/* 512-byte Response UPIU (32-byte header + sense data buffer) */
+typedef struct _UFS_RESP_UPIU {
+    UCHAR   TransactionType;
+    UCHAR   Flags;
+    UCHAR   Lun;
+    UCHAR   TaskTag;
+    UCHAR   CmdSetType;
+    UCHAR   Response;
+    UCHAR   Status;         /* SCSI status */
+    UCHAR   Reserved1;
+    UCHAR   EhsLength;
+    UCHAR   DeviceInfo;
+    UCHAR   DataSegLenHi;
+    UCHAR   DataSegLenLo;
+    UCHAR   ResidualCount[4];   /* Big-endian */
+    UCHAR   Reserved2[16];
+    UCHAR   SenseLenHi;
+    UCHAR   SenseLenLo;
+    UCHAR   SenseData[18];
+    UCHAR   Pad[512 - 52];
+} UFS_RESP_UPIU;
+
+/* Single 4 KB-aligned Command Descriptor (UCD) */
+typedef struct _UFS_UCD {
+    UFS_CMD_UPIU        Cmd;                    /* 0x000 (32 bytes) */
+    UCHAR               Pad0[0x100 - 0x20];     /* 0x020 */
+    UFS_RESP_UPIU       Resp;                   /* 0x100 (512 bytes) */
+    UFS_PRDT_ENTRY      Prdt[UFS_MAX_PRDT_ENTRIES]; /* 0x300 (2048 bytes) */
+} UFS_UCD;
+
+#pragma pack(pop)
+
+C_ASSERT(sizeof(UFSHCI_UTRD) == 32);
+C_ASSERT(sizeof(UFSHCI_PRDT_ENTRY) == 16);
+C_ASSERT(sizeof(UFS_CMD_UPIU) == 32);
+C_ASSERT(sizeof(UFS_RESP_UPIU) == 512);
+C_ASSERT(FIELD_OFFSET(UFS_UCD, Resp) == 0x100);
+C_ASSERT(FIELD_OFFSET(UFS_UCD, Prdt) == 0x300);
+
+typedef struct _ZUMA_UFS_EXT {
+    PUCHAR                  HciBase;
+    ULONG                   HciLength;
+    BOOLEAN                 HwReady;
+
+    ULONG                   Cap;
+    ULONG                   Ver;
+    ULONG                   Hcs;
+    ULONG                   Hce;
+    ULONG                   LastIs;
+    ULONG                   TaskTag;
+
+    /* Contiguous DMA allocations (non-cached) */
+    PVOID                   DmaVa;
+    STOR_PHYSICAL_ADDRESS   DmaPa;
+    ULONG                   DmaSize;
+
+    UFSHCI_UTRD            *Utrl;
+    STOR_PHYSICAL_ADDRESS   UtrlPa;
+    UFS_UCD                *Ucd;
+    STOR_PHYSICAL_ADDRESS   UcdPa;
+    PVOID                   BounceVa;
+    STOR_PHYSICAL_ADDRESS   BouncePa;
+
+    /* Telemetry */
+    ULONG                   ReadsOk;
+    ULONG                   ReadErrors;
+    ULONG                   WritesBlocked;
+} ZUMA_UFS_EXT, *PZUMA_UFS_EXT;
+
+/* ---- MMIO helpers ---- */
+static __inline ULONG
+UfsRead32(_In_ PZUMA_UFS_EXT Ext, _In_ ULONG Offset)
+{
+    return StorPortReadRegisterUlong(Ext, (PULONG)(Ext->HciBase + Offset));
+}
+
+static __inline VOID
+UfsWrite32(_In_ PZUMA_UFS_EXT Ext, _In_ ULONG Offset, _In_ ULONG Value)
+{
+    StorPortWriteRegisterUlong(Ext, (PULONG)(Ext->HciBase + Offset), Value);
+}
+
+static __inline VOID
+WriteBe32(_Out_writes_(4) PUCHAR Dst, _In_ ULONG Value)
+{
+    Dst[0] = (UCHAR)((Value >> 24) & 0xFF);
+    Dst[1] = (UCHAR)((Value >> 16) & 0xFF);
+    Dst[2] = (UCHAR)((Value >> 8) & 0xFF);
+    Dst[3] = (UCHAR)(Value & 0xFF);
+}
+
+static __inline BOOLEAN
+UfsIsWriteLikeOpcode(_In_ UCHAR Op)
+{
+    switch (Op) {
+    case 0x0A: /* WRITE(6) */
+    case 0x2A: /* WRITE(10) */
+    case 0x2E: /* WRITE AND VERIFY(10) */
+    case 0x8A: /* WRITE(16) */
+    case 0xAA: /* WRITE(12) */
+    case 0x41: /* WRITE SAME(10) */
+    case 0x93: /* WRITE SAME(16) */
+    case 0x42: /* UNMAP */
+    case 0x04: /* FORMAT UNIT */
+    case 0x15: /* MODE SELECT(6) */
+    case 0x55: /* MODE SELECT(10) */
+    case 0x3B: /* WRITE BUFFER */
+    case 0x8E: /* WRITE AND VERIFY(16) */
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+static VOID
+UfsSetSenseData(
+    _Inout_ PSCSI_REQUEST_BLOCK Srb,
+    _In_    UCHAR SenseKey,
+    _In_    UCHAR Asc,
+    _In_    UCHAR Ascq)
+{
+    PUCHAR Sense = (PUCHAR)Srb->SenseInfoBuffer;
+    Srb->ScsiStatus = SCSISTAT_CHECK_CONDITION;
+    if (Sense != NULL && Srb->SenseInfoBufferLength >= 14) {
+        RtlZeroMemory(Sense, Srb->SenseInfoBufferLength);
+        Sense[0] = 0x70;
+        Sense[2] = SenseKey;
+        Sense[7] = 10;
+        Sense[12] = Asc;
+        Sense[13] = Ascq;
+        Srb->SrbStatus = SRB_STATUS_ERROR | SRB_STATUS_AUTOSENSE_VALID;
+    } else {
+        Srb->SrbStatus = SRB_STATUS_ERROR;
+    }
+}
+
+static BOOLEAN
+UfsWaitSlotComplete(_In_ PZUMA_UFS_EXT Ext, _Out_ PULONG OutIs)
+{
+    ULONG Elapsed = 0;
+    while (Elapsed < UFS_POLL_TIMEOUT_US) {
+        ULONG Dbr = UfsRead32(Ext, UFSHCI_REG_UTRLDBR);
+        ULONG Is = UfsRead32(Ext, UFSHCI_REG_IS);
+        if ((Dbr & 1U) == 0U) {
+            if (Is != 0U) {
+                UfsWrite32(Ext, UFSHCI_REG_IS, Is);
+            }
+            *OutIs = Is;
+            return TRUE;
+        }
+        if ((Is & UFSHCI_IS_ERROR_MASK) != 0U) {
+            UfsWrite32(Ext, UFSHCI_REG_IS, Is);
+            *OutIs = Is;
+            return FALSE;
+        }
+        StorPortStallExecution(UFS_POLL_STEP_US);
+        Elapsed += UFS_POLL_STEP_US;
+    }
+    *OutIs = UfsRead32(Ext, UFSHCI_REG_IS);
+    return FALSE;
+}
+
+/*
+ * Issue a single read-only / non-data SCSI command over UFSHCI slot 0.
+ * For simplicity and guaranteed DMA alignment on all ARM64 buffers, data-in
+ * transfers use Ext->BounceVa/BouncePa (non-cached contiguous RAM, 512 KB).
+ */
+static BOOLEAN
+UfsExecuteReadOnlyCommand(
+    _In_    PZUMA_UFS_EXT       Ext,
+    _Inout_ PSCSI_REQUEST_BLOCK Srb)
+{
+    UFSHCI_UTRD *Utrd = Ext->Utrl;
+    UFS_UCD *Ucd = Ext->Ucd;
+    BOOLEAN DataIn = ((Srb->SrbFlags & SRB_FLAGS_DATA_IN) != 0) &&
+                     (Srb->DataBuffer != NULL) &&
+                     (Srb->DataTransferLength > 0);
+    ULONG XferLen = DataIn ? Srb->DataTransferLength : 0;
+    ULONG PrdtCount = 0;
+    ULONG Is = 0;
+    ULONG Ocs;
+    UCHAR Tag;
+
+    if (XferLen > UFS_MAX_TRANSFER_BYTES) {
+        Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
+        return FALSE;
+    }
+
+    if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) != 0U) {
+        Srb->SrbStatus = SRB_STATUS_BUSY;
+        return FALSE;
+    }
+
+    RtlZeroMemory(Ucd, sizeof(*Ucd));
+    RtlZeroMemory(Utrd, sizeof(*Utrd));
+
+    Tag = (UCHAR)((++Ext->TaskTag) & 0xFFU);
+
+    Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+    Ucd->Cmd.Flags = DataIn ? UPIU_CMD_FLAGS_READ : UPIU_CMD_FLAGS_NONE;
+    Ucd->Cmd.Lun = Srb->Lun;
+    Ucd->Cmd.TaskTag = Tag;
+    Ucd->Cmd.CmdSetType = 0x00; /* SCSI */
+    WriteBe32(Ucd->Cmd.ExpectedDataLen, XferLen);
+    if (Srb->CdbLength > 0) {
+        ULONG CopyLen = (Srb->CdbLength <= 16) ? Srb->CdbLength : 16;
+        RtlCopyMemory(Ucd->Cmd.Cdb, Srb->Cdb, CopyLen);
+    }
+
+    if (DataIn) {
+        ULONG Offset = 0;
+        RtlZeroMemory(Ext->BounceVa, XferLen);
+        while (Offset < XferLen && PrdtCount < UFS_MAX_PRDT_ENTRIES) {
+            ULONG Chunk = XferLen - Offset;
+            ULONGLONG Pa;
+            if (Chunk > UFS_PRDT_MAX_CHUNK) {
+                Chunk = UFS_PRDT_MAX_CHUNK;
+            }
+            Pa = (ULONGLONG)Ext->BouncePa.QuadPart + Offset;
+            Ucd->Prdt[PrdtCount].BaseAddr = (ULONG)(Pa & 0xFFFFFFFFULL);
+            Ucd->Prdt[PrdtCount].BaseAddrUpper = (ULONG)(Pa >> 32);
+            Ucd->Prdt[PrdtCount].Reserved = 0;
+            Ucd->Prdt[PrdtCount].ByteCount = Chunk - 1U;
+            Offset += Chunk;
+            PrdtCount++;
+        }
+    }
+
+    Utrd->Dw0 = UFS_UTRD_CT_UFS_STORAGE | (DataIn ? UFS_UTRD_DD_FROM_DEVICE : UFS_UTRD_DD_NONE);
+    Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
+    Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+    Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+    Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
+    Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
+    Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+    Utrd->PrdtLength = (USHORT)PrdtCount;
+
+    /* Ensure descriptor & UPIU writes are visible to the UFS DMA engine before ringing doorbell */
+    KeMemoryBarrier();
+
+    UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+    UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
+
+    if (!UfsWaitSlotComplete(Ext, &Is)) {
+        Ext->LastIs = Is;
+        Ext->ReadErrors++;
+        ZU_LOG("cmd 0x%02x lun %u timeout/err IS=0x%08x DBR=0x%08x OCS=0x%08x",
+               Srb->Cdb[0], Srb->Lun, Is, UfsRead32(Ext, UFSHCI_REG_UTRLDBR), Utrd->Dw2);
+        UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
+        Srb->SrbStatus = SRB_STATUS_TIMEOUT;
+        return FALSE;
+    }
+
+    KeMemoryBarrier();
+    Ext->LastIs = Is;
+    Ocs = Utrd->Dw2 & 0xFFU;
+
+    if (Ocs != UFS_OCS_SUCCESS) {
+        Ext->ReadErrors++;
+        ZU_LOG("cmd 0x%02x lun %u OCS=0x%02x", Srb->Cdb[0], Srb->Lun, Ocs);
+        Srb->SrbStatus = SRB_STATUS_ERROR;
+        return FALSE;
+    }
+
+    if (Ucd->Resp.Response != UFS_UPIU_RESP_SUCCESS) {
+        Ext->ReadErrors++;
+        Srb->SrbStatus = SRB_STATUS_ERROR;
+        return FALSE;
+    }
+
+    Srb->ScsiStatus = Ucd->Resp.Status;
+    if (Ucd->Resp.Status == SCSISTAT_GOOD) {
+        if (DataIn) {
+            RtlCopyMemory(Srb->DataBuffer, Ext->BounceVa, XferLen);
+        }
+        Srb->SrbStatus = SRB_STATUS_SUCCESS;
+        Ext->ReadsOk++;
+        return TRUE;
+    }
+
+    if (Ucd->Resp.Status == SCSISTAT_CHECK_CONDITION &&
+        Srb->SenseInfoBuffer != NULL &&
+        Srb->SenseInfoBufferLength > 0) {
+        ULONG SenseLen = ((ULONG)Ucd->Resp.SenseLenHi << 8) | Ucd->Resp.SenseLenLo;
+        if (SenseLen > Srb->SenseInfoBufferLength) {
+            SenseLen = Srb->SenseInfoBufferLength;
+        }
+        if (SenseLen > 18) {
+            SenseLen = 18;
+        }
+        if (SenseLen > 0) {
+            RtlCopyMemory(Srb->SenseInfoBuffer, Ucd->Resp.SenseData, SenseLen);
+            Srb->SrbStatus = SRB_STATUS_ERROR | SRB_STATUS_AUTOSENSE_VALID;
+            return TRUE;
+        }
+    }
+
+    Srb->SrbStatus = SRB_STATUS_ERROR;
+    return FALSE;
+}
+
+/* ---- Storport Miniport Callbacks ---- */
+
+static ULONG
+UfsHwFindAdapter(
+    _In_    PVOID                           DeviceExtension,
+    _In_    PVOID                           HwContext,
+    _In_    PVOID                           BusInformation,
+    _In_    PCHAR                           ArgumentString,
+    _Inout_ PPORT_CONFIGURATION_INFORMATION ConfigInfo,
+    _Out_   PBOOLEAN                        Again)
+{
+    PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)DeviceExtension;
+    STOR_PHYSICAL_ADDRESS PhysAddr;
+    ULONG DmaOffsetUcd;
+    ULONG DmaOffsetBounce;
+
+    UNREFERENCED_PARAMETER(HwContext);
+    UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(ArgumentString);
+
+    *Again = FALSE;
+    RtlZeroMemory(Ext, sizeof(*Ext));
+
+    ConfigInfo->MaximumTransferLength = UFS_MAX_TRANSFER_BYTES;
+    ConfigInfo->NumberOfPhysicalBreaks = UFS_MAX_PRDT_ENTRIES;
+    ConfigInfo->AlignmentMask = 0x3;
+    ConfigInfo->NumberOfBuses = 1;
+    ConfigInfo->MaximumNumberOfTargets = 1;
+    ConfigInfo->MaximumNumberOfLogicalUnits = UFS_MAX_LUNS;
+    ConfigInfo->ScatterGather = FALSE;
+    ConfigInfo->Master = TRUE;
+    ConfigInfo->CachesData = FALSE;
+    ConfigInfo->Dma64BitAddresses = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
+    ConfigInfo->MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+    ConfigInfo->SynchronizationModel = StorSynchronizeFullDuplex;
+
+    PhysAddr.QuadPart = (LONGLONG)ZUMA_UFS_HCI_PHYS;
+    if (ConfigInfo->NumberOfAccessRanges > 0 && ConfigInfo->AccessRanges != NULL) {
+        ACCESS_RANGE (*Ranges)[] = ConfigInfo->AccessRanges;
+        if ((*Ranges)[0].RangeStart.QuadPart != 0) {
+            PhysAddr = (*Ranges)[0].RangeStart;
+        }
+    }
+
+    Ext->HciLength = ZUMA_UFS_HCI_SIZE;
+    Ext->HciBase = (PUCHAR)StorPortGetDeviceBase(
+        Ext,
+        ConfigInfo->AdapterInterfaceType,
+        ConfigInfo->SystemIoBusNumber,
+        PhysAddr,
+        Ext->HciLength,
+        FALSE);
+    if (Ext->HciBase == NULL) {
+        ZU_LOG("StorPortGetDeviceBase failed for 0x%llx", (ULONGLONG)PhysAddr.QuadPart);
+        return SP_RETURN_NOT_FOUND;
+    }
+
+    Ext->Cap = UfsRead32(Ext, UFSHCI_REG_CAP);
+    Ext->Ver = UfsRead32(Ext, UFSHCI_REG_VER);
+    Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
+    Ext->Hce = UfsRead32(Ext, UFSHCI_REG_HCE);
+
+    ZU_LOG("Found UFS @ 0x%llx: CAP=0x%08x VER=0x%08x HCS=0x%08x HCE=0x%08x",
+           (ULONGLONG)PhysAddr.QuadPart, Ext->Cap, Ext->Ver, Ext->Hcs, Ext->Hce);
+
+    if ((Ext->Hce & UFSHCI_HCE_ENABLE) == 0U || (Ext->Hcs & UFSHCI_HCS_DP) == 0U) {
+        ZU_LOG("UFS link not active from bootloader (HCE=0x%08x HCS=0x%08x); aborting safely",
+               Ext->Hce, Ext->Hcs);
+        return SP_RETURN_ERROR;
+    }
+
+    /* Allocate 1024B UTRL + 4096B UCD + 512KB bounce buffer in one non-cached block */
+    DmaOffsetUcd = 4096U;
+    DmaOffsetBounce = 8192U;
+    Ext->DmaSize = DmaOffsetBounce + UFS_MAX_TRANSFER_BYTES;
+
+    Ext->DmaVa = StorPortAllocateContiguousMemorySpecifyCacheNode(
+        Ext,
+        Ext->DmaSize,
+        (STOR_PHYSICAL_ADDRESS){ .QuadPart = 0 },
+        (STOR_PHYSICAL_ADDRESS){ .QuadPart = 0xFFFFFFFFULL },
+        (STOR_PHYSICAL_ADDRESS){ .QuadPart = 4096 },
+        MmNonCached,
+        MM_ANY_NODE_OK);
+    if (Ext->DmaVa == NULL) {
+        ZU_LOG("Failed to allocate %u-byte DMA buffer below 4GB", Ext->DmaSize);
+        return SP_RETURN_ERROR;
+    }
+
+    RtlZeroMemory(Ext->DmaVa, Ext->DmaSize);
+    {
+        ULONG Len = 0;
+        Ext->DmaPa = StorPortGetPhysicalAddress(Ext, NULL, Ext->DmaVa, &Len);
+    }
+    if (Ext->DmaPa.QuadPart == 0) {
+        ZU_LOG("StorPortGetPhysicalAddress returned 0");
+        return SP_RETURN_ERROR;
+    }
+
+    Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
+    Ext->UtrlPa = Ext->DmaPa;
+    Ext->Ucd = (UFS_UCD *)((PUCHAR)Ext->DmaVa + DmaOffsetUcd);
+    Ext->UcdPa.QuadPart = Ext->DmaPa.QuadPart + DmaOffsetUcd;
+    Ext->BounceVa = (PUCHAR)Ext->DmaVa + DmaOffsetBounce;
+    Ext->BouncePa.QuadPart = Ext->DmaPa.QuadPart + DmaOffsetBounce;
+
+    return SP_RETURN_FOUND;
+}
+
+static BOOLEAN
+UfsHwInitialize(_In_ PVOID DeviceExtension)
+{
+    PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)DeviceExtension;
+
+    /* Keep polling-only for v1: mask UFS interrupts and clear stale status bits. */
+    UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+    UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+
+    /* Point UTRL to our DMA buffer without resetting the controller or link. */
+    UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
+    UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
+    UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
+    KeMemoryBarrier();
+    UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+
+    Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
+    Ext->HwReady = ((Ext->Hcs & UFSHCI_HCS_DP) != 0U) &&
+                   ((Ext->Hcs & UFSHCI_HCS_UTRLRDY) != 0U);
+
+    ZU_LOG("HwInitialize ready=%u HCS=0x%08x UTRLPA=0x%llx",
+           Ext->HwReady ? 1U : 0U, Ext->Hcs, (ULONGLONG)Ext->UtrlPa.QuadPart);
+    return Ext->HwReady;
+}
+
+static BOOLEAN
+UfsHwStartIo(
+    _In_ PVOID               DeviceExtension,
+    _In_ PSCSI_REQUEST_BLOCK Srb)
+{
+    PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)DeviceExtension;
+
+    switch (Srb->Function) {
+    case SRB_FUNCTION_EXECUTE_SCSI: {
+        UCHAR Op = (Srb->CdbLength > 0) ? Srb->Cdb[0] : 0;
+
+        if (!Ext->HwReady) {
+            Srb->SrbStatus = SRB_STATUS_NO_DEVICE;
+            break;
+        }
+        if (Srb->PathId != 0 || Srb->TargetId != 0 || Srb->Lun >= UFS_MAX_LUNS) {
+            Srb->SrbStatus = SRB_STATUS_SELECTION_TIMEOUT;
+            break;
+        }
+
+        /* Strictly read-only: refuse all write/modify commands with DATA PROTECT. */
+        if (UfsIsWriteLikeOpcode(Op)) {
+            Ext->WritesBlocked++;
+            UfsSetSenseData(Srb, SCSI_SENSE_DATA_PROTECT, 0x27, 0x00);
+            break;
+        }
+
+        /* SYNCHRONIZE CACHE is a safe no-op in read-only mode. */
+        if (Op == 0x35 || Op == 0x91) {
+            Srb->ScsiStatus = SCSISTAT_GOOD;
+            Srb->SrbStatus = SRB_STATUS_SUCCESS;
+            break;
+        }
+
+        UfsExecuteReadOnlyCommand(Ext, Srb);
+        break;
+    }
+    case SRB_FUNCTION_FLUSH:
+    case SRB_FUNCTION_SHUTDOWN:
+        Srb->ScsiStatus = SCSISTAT_GOOD;
+        Srb->SrbStatus = SRB_STATUS_SUCCESS;
+        break;
+
+    case SRB_FUNCTION_RESET_BUS:
+    case SRB_FUNCTION_RESET_LOGICAL_UNIT:
+    case SRB_FUNCTION_RESET_DEVICE:
+        Srb->SrbStatus = SRB_STATUS_SUCCESS;
+        break;
+
+    default:
+        Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
+        break;
+    }
+
+    StorPortNotification(RequestComplete, Ext, Srb);
+    return TRUE;
+}
+
+static BOOLEAN
+UfsHwInterrupt(_In_ PVOID DeviceExtension)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+    return FALSE;
+}
+
+static BOOLEAN
+UfsHwResetBus(_In_ PVOID DeviceExtension, _In_ ULONG PathId)
+{
+    UNREFERENCED_PARAMETER(DeviceExtension);
+    UNREFERENCED_PARAMETER(PathId);
+    return TRUE;
+}
+
+static SCSI_ADAPTER_CONTROL_STATUS
+UfsHwAdapterControl(
+    _In_ PVOID                     DeviceExtension,
+    _In_ SCSI_ADAPTER_CONTROL_TYPE ControlType,
+    _In_ PVOID                     Parameters)
+{
+    PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)DeviceExtension;
+
+    switch (ControlType) {
+    case ScsiQuerySupportedControlTypes: {
+        PSCSI_SUPPORTED_CONTROL_TYPE_LIST List = (PSCSI_SUPPORTED_CONTROL_TYPE_LIST)Parameters;
+        if (List->MaxControlType > ScsiStopAdapter) {
+            List->SupportedTypeList[ScsiStopAdapter] = TRUE;
+        }
+        if (List->MaxControlType > ScsiRestartAdapter) {
+            List->SupportedTypeList[ScsiRestartAdapter] = TRUE;
+        }
+        return ScsiAdapterControlSuccess;
+    }
+    case ScsiStopAdapter:
+        UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
+        Ext->HwReady = FALSE;
+        return ScsiAdapterControlSuccess;
+
+    case ScsiRestartAdapter:
+        return UfsHwInitialize(Ext) ? ScsiAdapterControlSuccess : ScsiAdapterControlUnsuccessful;
+
+    default:
+        return ScsiAdapterControlUnsuccessful;
+    }
+}
+
+ULONG
+DriverEntry(
+    _In_ PVOID DriverObject,
+    _In_ PVOID RegistryPath)
+{
+    HW_INITIALIZATION_DATA InitData;
+
+    RtlZeroMemory(&InitData, sizeof(InitData));
+    InitData.HwInitializationDataSize = sizeof(HW_INITIALIZATION_DATA);
+    InitData.AdapterInterfaceType = Internal;
+    InitData.HwFindAdapter = UfsHwFindAdapter;
+    InitData.HwInitialize = UfsHwInitialize;
+    InitData.HwStartIo = UfsHwStartIo;
+    InitData.HwInterrupt = UfsHwInterrupt;
+    InitData.HwResetBus = UfsHwResetBus;
+    InitData.HwAdapterControl = UfsHwAdapterControl;
+    InitData.DeviceExtensionSize = sizeof(ZUMA_UFS_EXT);
+    InitData.NumberOfAccessRanges = 1;
+    InitData.MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
+    InitData.NeedPhysicalAddresses = TRUE;
+    InitData.TaggedQueuing = FALSE;
+    InitData.AutoRequestSense = TRUE;
+    InitData.MultipleRequestPerLu = FALSE;
+
+    ZU_LOG("DriverEntry (strictly read-only UFSHCI v1)");
+    return StorPortInitialize(DriverObject, RegistryPath, &InitData, NULL);
+}
