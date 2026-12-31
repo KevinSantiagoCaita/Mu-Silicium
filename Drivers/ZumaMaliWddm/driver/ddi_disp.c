@@ -222,12 +222,17 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   PZUMA_DISP            Disp = Dev->ZumaDisp;
   RKG_DISP_BLT_PROBE    Probe;
   RKG_DISP_BLT_ALLOC    SrcInfo;
+  RKG_DISP_BLT_ALLOC    DstInfo;
   RKG_PT_QUERY          Q;
   RKG_DISP_BLT_WALK    *W = NULL;
   PHYSICAL_MEMORY_RANGE *Ram = NULL;
   PUCHAR                RowBuf = NULL;
   NTSTATUS              St;
-  ULONG                 Width, Height, SrcPitch, CopyW, Rows, y;
+  ULONG                 Width, Height, SrcPitch, DstPitch, CopyW, Rows, y;
+  ULONG64               BaseVa, SrcScore = 0, DstScore = 0;
+  ULONG                 UsePitch;
+  BOOLEAN               UseSrc = TRUE;
+  ULONG                 SrcPix0 = 0, DstPix0 = 0;
   LONG                  SrcLeft = 0, SrcTop = 0;
   PCSTR                 Why = NULL;
   static volatile LONG  ZBltLog = 0;
@@ -259,8 +264,10 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
     return STATUS_NOT_SUPPORTED;
   }
   RtlZeroMemory(&SrcInfo, sizeof(SrcInfo));
-  if (NT_SUCCESS(RkgAllocQueryOpen(Probe.SrcHandle, Dev, &SrcInfo)) && SrcInfo.Width != 0 && SrcInfo.Height != 0 &&
-      SrcInfo.Pitch != 0) {
+  RtlZeroMemory(&DstInfo, sizeof(DstInfo));
+  RkgAllocQueryOpen(Probe.SrcHandle, Dev, &SrcInfo);
+  RkgAllocQueryOpen(Probe.DstHandle, Dev, &DstInfo);
+  if (SrcInfo.Width != 0 && SrcInfo.Height != 0 && SrcInfo.Pitch != 0) {
     Width = SrcInfo.Width;
     Height = SrcInfo.Height;
     SrcPitch = SrcInfo.Pitch;
@@ -269,6 +276,7 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
     Height = Disp->Height;
     SrcPitch = Disp->Pitch;
   }
+  DstPitch = (DstInfo.Pitch != 0) ? DstInfo.Pitch : SrcPitch;
   if (P->SrcRect.right > P->SrcRect.left && P->SrcRect.bottom > P->SrcRect.top) {
     SrcLeft = P->SrcRect.left;
     SrcTop = P->SrcRect.top;
@@ -309,8 +317,38 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   W->Root = Q.RootPa & ~0xFFFULL;
   W->Ram = Ram;
 
+  {
+    ULONG SampleRows[5];
+    ULONG s;
+    SampleRows[0] = 0;
+    SampleRows[1] = Rows / 4;
+    SampleRows[2] = Rows / 2;
+    SampleRows[3] = (Rows * 3) / 4;
+    SampleRows[4] = Rows - 1;
+    for (s = 0; s < 5; s++) {
+      ULONG sy = SampleRows[s];
+      ULONG x;
+      if (RkgDispBltReadVa(W, Probe.SrcVa + (ULONG64)(SrcTop + (LONG)sy) * SrcPitch + (ULONG64)SrcLeft * 4u,
+                           CopyW, RowBuf, &Why)) {
+        PULONG Px = (PULONG)RowBuf;
+        if (s == 0) { SrcPix0 = Px[0]; }
+        for (x = 0; x < Width; x++) { if (Px[x] != 0) { SrcScore++; } }
+      }
+      if (Probe.DstVa != 0 &&
+          RkgDispBltReadVa(W, Probe.DstVa + (ULONG64)(SrcTop + (LONG)sy) * DstPitch + (ULONG64)SrcLeft * 4u,
+                           CopyW, RowBuf, &Why)) {
+        PULONG Px = (PULONG)RowBuf;
+        if (s == 0) { DstPix0 = Px[0]; }
+        for (x = 0; x < Width; x++) { if (Px[x] != 0) { DstScore++; } }
+      }
+    }
+  }
+  UseSrc = (Probe.DstVa == 0 || DstScore <= SrcScore) ? TRUE : FALSE;
+  BaseVa = UseSrc ? Probe.SrcVa : Probe.DstVa;
+  UsePitch = UseSrc ? SrcPitch : DstPitch;
+
   for (y = 0; y < Rows; y++) {
-    ULONG64 Va = Probe.SrcVa + (ULONG64)(SrcTop + (LONG)y) * SrcPitch + (ULONG64)SrcLeft * 4u;
+    ULONG64 Va = BaseVa + (ULONG64)(SrcTop + (LONG)y) * UsePitch + (ULONG64)SrcLeft * 4u;
     if (!RkgDispBltReadVa(W, Va, CopyW, RowBuf, &Why)) {
       LogN = InterlockedIncrement(&ZBltLog);
       if (LogN <= 8) {
@@ -326,8 +364,10 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   KeMemoryBarrier();
   LogN = InterlockedIncrement(&ZBltLog);
   if (LogN <= 8 || (LogN % 600) == 0) {
-    GpuLog('I', "zumadisp: blt present #%ld %ux%u srcVa=0x%llx pitch=%u format=%u",
-           LogN, Width, Height, Probe.SrcVa, SrcPitch, SrcInfo.Format);
+    GpuLog('I', "zumadisp: blt present #%ld %ux%u use %s srcVa=0x%llx/0x%llx dstVa=0x%llx/0x%llx pitch=%u/%u score=%llu/%llu format=%u rect=%ld,%ld-%ld,%ld",
+           LogN, Width, Height, UseSrc ? "SRC" : "DST", Probe.SrcVa, (ULONG64)SrcPix0, Probe.DstVa,
+           (ULONG64)DstPix0, SrcPitch, DstPitch, SrcScore, DstScore, SrcInfo.Format,
+           P->SrcRect.left, P->SrcRect.top, P->SrcRect.right, P->SrcRect.bottom);
   }
   return STATUS_SUCCESS;
 }
