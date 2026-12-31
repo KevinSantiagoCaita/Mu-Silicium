@@ -442,62 +442,9 @@ ZumaDispVsyncSyncRoutine (_In_ PVOID Context)
   PZUMA_DISP                 Disp = (PZUMA_DISP)Context;
   struct _GPU_DEVICE        *Dev = Disp->Dev;
   DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
-  BOOLEAN                    Fire = FALSE;
-  static LONG64              LastFireQpc = 0;
-  static volatile LONG       HwTeHits = 0;
-  static volatile LONG       FallbackHits = 0;
-  static volatile LONG       LastLogHits = 0;
-  LARGE_INTEGER              Now;
-  LONGLONG                   ElapsedUs = 0;
 
   if (!Disp->Enabled || InterlockedCompareExchange(&Disp->VsyncEnabled, 0, 0) == 0) {
     return FALSE;
-  }
-
-  Now = KeQueryPerformanceCounter(NULL);
-  if (Disp->QpcFreq.QuadPart > 0 && LastFireQpc > 0) {
-    ElapsedUs = ((Now.QuadPart - LastFireQpc) * 1000000LL) / Disp->QpcFreq.QuadPart;
-  } else {
-    ElapsedUs = 20000LL;
-  }
-
-  if (Disp->DeconVa != NULL) {
-    ULONG Pend = READ_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u));
-    ULONG PendEx = READ_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u));
-    if ((PendEx & (1u << 16)) != 0u) {
-      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u), (1u << 16));
-      Fire = TRUE;
-      InterlockedIncrement(&HwTeHits);
-    } else if ((Pend & (1u << 12)) != 0u) {
-      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u), (1u << 12));
-      Fire = TRUE;
-      InterlockedIncrement(&HwTeHits);
-    } else if ((Pend & (1u << 13)) != 0u) {
-      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u), (1u << 13));
-      Fire = TRUE;
-      InterlockedIncrement(&HwTeHits);
-    }
-  }
-
-  /* Safety fallback: if hardware TE/FRAME_START hasn't latched in 16.6 ms, fire VSync anyway */
-  if (!Fire && ElapsedUs >= 16667LL) {
-    Fire = TRUE;
-    InterlockedIncrement(&FallbackHits);
-  }
-
-  if (!Fire) {
-    return FALSE;
-  }
-
-  LastFireQpc = Now.QuadPart;
-  {
-    LONG Th = HwTeHits;
-    LONG Fb = FallbackHits;
-    LONG Total = Th + Fb;
-    if (Total <= 5 || (Total - LastLogHits) >= 600) {
-      LastLogHits = Total;
-      GpuLog('I', "decon0.vsync: fired #%ld (hwTE=%ld fallback=%ld dtUs=%lld)", Total, Th, Fb, ElapsedUs);
-    }
   }
 
   RtlZeroMemory(&Data, sizeof(Data));
@@ -746,8 +693,7 @@ ZumaDispControlInterrupt (_In_ CONST HANDLE hAdapter,
   if (EnableInterrupt) {
     InterlockedExchange(&Disp->VsyncEnabled, 1);
     if (Disp->VsyncTimer != NULL) {
-      /* Poll DECON0 TE/FRAME_START pending bits every 1 ms for real hardware VSync phase lock */
-      ExSetTimer(Disp->VsyncTimer, -10000LL, 10000LL, NULL);
+      ExSetTimer(Disp->VsyncTimer, ZUMA_DISP_VSYNC_100NS, ZUMA_DISP_VSYNC_MS, NULL);
     }
   } else {
     InterlockedExchange(&Disp->VsyncEnabled, 0);
