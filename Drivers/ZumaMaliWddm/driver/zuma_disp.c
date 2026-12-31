@@ -1048,8 +1048,16 @@ ZumaDispSetTimingsFromVidPn (_In_ CONST HANDLE hAdapter, IN_OUT_PDXGKARG_SETTIMI
     RtlZeroMemory(pArgs->pResultsFlags, sizeof(*pArgs->pResultsFlags));
   }
   for (i = 0; i < pArgs->PathCount && pArgs->pSetTimingPathInfo != NULL; i++) {
-    pArgs->pSetTimingPathInfo[i].OutputFlags = 0;
-    pArgs->pSetTimingPathInfo[i].DiagnosticInfo = 0;
+    DXGK_SET_TIMING_PATH_INFO *P = &pArgs->pSetTimingPathInfo[i];
+
+    P->OutputFlags = 0;
+    P->DiagnosticInfo = 0;
+    RtlZeroMemory(&P->TargetState, sizeof(P->TargetState));
+    P->TargetState.ConnectionChangeId = 1; /* nonzero link-state change id */
+    P->TargetState.TargetId = P->VidPnTargetId;
+    P->TargetState.ConnectionStatus = (DXGK_CONNECTION_STATUS)14; /* LinkConfigurationSucceeded */
+    P->TargetState.Reserved = 0;
+    P->TargetState.MonitorConnect.LinkTargetType = D3DKMDT_VOT_HDMI;
   }
   Disp->Visible = TRUE;
   GpuLog('I', "zumadisp: SetTimingsFromVidPn accepted (%u path(s), %ux%u@%uHz)",
