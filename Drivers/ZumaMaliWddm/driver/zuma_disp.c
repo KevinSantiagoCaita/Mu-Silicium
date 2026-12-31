@@ -586,7 +586,7 @@ ZumaDispQueryChildRelations (_In_ CONST PVOID MiniportDeviceContext,
   RtlZeroMemory(ChildRelations, ChildRelationsSize);
 
   ChildRelations[0].ChildDeviceType = TypeVideoOutput;
-  ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_HDMI;
+  ChildRelations[0].ChildCapabilities.Type.VideoOutput.InterfaceTechnology = D3DKMDT_VOT_INTERNAL;
   ChildRelations[0].ChildCapabilities.Type.VideoOutput.MonitorOrientationAwareness = D3DKMDT_MOA_NONE;
   ChildRelations[0].ChildCapabilities.Type.VideoOutput.SupportsSdtvModes = FALSE;
   ChildRelations[0].ChildCapabilities.HpdAwareness = HpdAwarenessAlwaysConnected;
@@ -1350,7 +1350,7 @@ ZumaDispSetTimingsFromVidPn (_In_ CONST HANDLE hAdapter, IN_OUT_PDXGKARG_SETTIMI
     P->TargetState.TargetId = P->VidPnTargetId;
     P->TargetState.ConnectionStatus = (DXGK_CONNECTION_STATUS)14; /* LinkConfigurationSucceeded */
     P->TargetState.Reserved = 0;
-    P->TargetState.MonitorConnect.LinkTargetType = D3DKMDT_VOT_HDMI;
+    P->TargetState.MonitorConnect.LinkTargetType = D3DKMDT_VOT_INTERNAL;
   }
   Disp->Visible = TRUE;
   GpuLog('I', "zumadisp: SetTimingsFromVidPn accepted (%u path(s), %ux%u@%uHz)",
@@ -1376,7 +1376,7 @@ ZumaDispQueryConnectionChange (_In_ CONST HANDLE hAdapter, IN_PDXGKARG_QUERYCONN
   pArgs->ConnectionChange.ConnectionStatus =
       (DXGK_CONNECTION_STATUS)InterlockedCompareExchange(&Disp->CchgPendingStatus, 0, 0);
   pArgs->ConnectionChange.Reserved = 0;
-  pArgs->ConnectionChange.MonitorConnect.LinkTargetType = D3DKMDT_VOT_HDMI;
+  pArgs->ConnectionChange.MonitorConnect.LinkTargetType = D3DKMDT_VOT_INTERNAL;
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM3_0)
   RtlZeroMemory(&pArgs->Usb4MonitorInfo, sizeof(pArgs->Usb4MonitorInfo));
 #endif
