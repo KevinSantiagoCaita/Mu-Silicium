@@ -191,6 +191,8 @@ typedef struct _ZUMA_UFS_EXT {
     ULONG                   LastDbr;
     ULONG                   LastSrbStatus;
     BOOLEAN                 UsedMmMap;
+    PVOID                   WorkItem;
+    LONG                    FlushQueued;
 } ZUMA_UFS_EXT, *PZUMA_UFS_EXT;
 
 static VOID
@@ -210,6 +212,44 @@ UfsRegSetDword(_In_ PCWSTR Name, _In_ ULONG Value)
     RtlInitUnicodeString(&ValName, Name);
     ZwSetValueKey(KeyHandle, &ValName, 0, REG_DWORD, &Value, sizeof(Value));
     ZwClose(KeyHandle);
+}
+
+static VOID
+UfsFlushTelemetry(_In_ PZUMA_UFS_EXT Ext)
+{
+    UfsRegSetDword(L"CmdCount", Ext->CmdCount);
+    UfsRegSetDword(L"LastOp", Ext->LastOp);
+    UfsRegSetDword(L"LastLun", Ext->LastLun);
+    UfsRegSetDword(L"LastIs", Ext->LastIs);
+    UfsRegSetDword(L"LastDbr", Ext->LastDbr);
+    UfsRegSetDword(L"LastOcs", Ext->LastOcs);
+    UfsRegSetDword(L"LastResp", Ext->LastResp);
+    UfsRegSetDword(L"LastScsi", Ext->LastScsi);
+    UfsRegSetDword(L"LastSrbStatus", Ext->LastSrbStatus);
+    UfsRegSetDword(L"ReadsOk", Ext->ReadsOk);
+    UfsRegSetDword(L"ReadErrors", Ext->ReadErrors);
+    UfsRegSetDword(L"WritesBlocked", Ext->WritesBlocked);
+}
+
+static VOID
+UfsTelemetryWorker(
+    _In_     PVOID HwDeviceExtension,
+    _In_opt_ PVOID Context,
+    _In_     PVOID Worker)
+{
+    PZUMA_UFS_EXT Ext = (PZUMA_UFS_EXT)HwDeviceExtension;
+    UNREFERENCED_PARAMETER(Context);
+    UNREFERENCED_PARAMETER(Worker);
+    UfsFlushTelemetry(Ext);
+    InterlockedExchange(&Ext->FlushQueued, 0);
+}
+
+static VOID
+UfsScheduleTelemetry(_In_ PZUMA_UFS_EXT Ext)
+{
+    if (Ext->WorkItem != NULL && InterlockedCompareExchange(&Ext->FlushQueued, 1, 0) == 0) {
+        StorPortQueueWorkItem(Ext, UfsTelemetryWorker, Ext->WorkItem, NULL);
+    }
 }
 
 /* ---- MMIO helpers ---- */
@@ -607,6 +647,12 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
     Ext->HwReady = ((Ext->Hcs & UFSHCI_HCS_DP) != 0U) &&
                    ((Ext->Hcs & UFSHCI_HCS_UTRLRDY) != 0U);
+    if (Ext->WorkItem == NULL) {
+        StorPortInitializeWorker(Ext, &Ext->WorkItem);
+    }
+    UfsRegSetDword(L"UtrlBaRb", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
+    UfsRegSetDword(L"UtrlRsrRb", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+    UfsRegSetDword(L"UtrlDbrRb", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
     UfsRegSetDword(L"InitHcs", Ext->Hcs);
     UfsRegSetDword(L"HwReady", Ext->HwReady ? 1U : 0U);
     UfsRegSetDword(L"Stage", Ext->HwReady ? 4 : 0xE5);
@@ -675,6 +721,9 @@ UfsHwStartIo(
     }
 
     StorPortNotification(RequestComplete, Ext, Srb);
+    if (Ext->CmdCount <= 2 || (Ext->ReadErrors == 1) || (Ext->ReadsOk == 1)) {
+        UfsScheduleTelemetry(Ext);
+    }
     return TRUE;
 }
 
@@ -713,17 +762,11 @@ UfsHwAdapterControl(
         return ScsiAdapterControlSuccess;
     }
     case ScsiStopAdapter:
-        UfsRegSetDword(L"CmdCount", Ext->CmdCount);
-        UfsRegSetDword(L"LastOp", Ext->LastOp);
-        UfsRegSetDword(L"LastLun", Ext->LastLun);
-        UfsRegSetDword(L"LastIs", Ext->LastIs);
-        UfsRegSetDword(L"LastDbr", Ext->LastDbr);
-        UfsRegSetDword(L"LastOcs", Ext->LastOcs);
-        UfsRegSetDword(L"LastResp", Ext->LastResp);
-        UfsRegSetDword(L"LastScsi", Ext->LastScsi);
-        UfsRegSetDword(L"ReadsOk", Ext->ReadsOk);
-        UfsRegSetDword(L"ReadErrors", Ext->ReadErrors);
-        UfsRegSetDword(L"WritesBlocked", Ext->WritesBlocked);
+        UfsFlushTelemetry(Ext);
+        if (Ext->WorkItem != NULL) {
+            StorPortFreeWorker(Ext, Ext->WorkItem);
+            Ext->WorkItem = NULL;
+        }
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
         Ext->HwReady = FALSE;
         return ScsiAdapterControlSuccess;
