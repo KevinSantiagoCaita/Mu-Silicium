@@ -17,7 +17,6 @@
 
 #include <ntddk.h>
 #include <storport.h>
-#include <scsi.h>
 
 /* ---- Tensor G3 (zuma) UFS physical map ---- */
 #define ZUMA_UFS_HCI_PHYS         0x13200000ULL
