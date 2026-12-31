@@ -216,6 +216,95 @@ RkgPresentComboNote (_In_opt_ HANDLE hContext, _In_opt_ PRKG_CONTEXT C, _In_ con
 }
 
 #ifdef ZUMA_MALI_G715
+static PZUMA_DISP g_ZumaBltDisp;
+static volatile LONG g_ZumaBltThreadStarted;
+static volatile LONG g_ZumaBltSeq;
+static volatile LONG64 g_ZumaBltVa;
+static ULONG g_ZumaBltPitch;
+static ULONG g_ZumaBltWidth;
+static ULONG g_ZumaBltHeight;
+static HANDLE g_ZumaBltProc;
+
+static VOID
+ZumaDispBltCopyThread (_In_ PVOID Context)
+{
+  RKG_DISP_BLT_WALK    *W = NULL;
+  PHYSICAL_MEMORY_RANGE *Ram = NULL;
+  PUCHAR                RowBuf = NULL;
+  ULONG                 BufWidth = 0;
+  LONG                  Copies = 0;
+  PCSTR                 Why = NULL;
+  UNREFERENCED_PARAMETER(Context);
+
+  KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY);
+  for (;;) {
+    LARGE_INTEGER Interval;
+    PZUMA_DISP Disp;
+    ULONG64 Va;
+    ULONG Width, Height, Pitch, RowBytes;
+    HANDLE Proc;
+    RKG_PT_QUERY Q;
+    ULONG y;
+
+    Interval.QuadPart = -166667LL; /* 16.67 ms */
+    KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+
+    Disp = g_ZumaBltDisp;
+    if (Disp == NULL || !Disp->Enabled || Disp->Stopping || Disp->FbVa == NULL) {
+      continue;
+    }
+    Va = (ULONG64)InterlockedCompareExchange64(&g_ZumaBltVa, 0, 0);
+    Pitch = g_ZumaBltPitch;
+    Width = g_ZumaBltWidth;
+    Height = g_ZumaBltHeight;
+    Proc = g_ZumaBltProc;
+    if (Va == 0 || Width == 0 || Height == 0 || Pitch == 0 ||
+        Width > Disp->Width || Height > Disp->Height) {
+      continue;
+    }
+    if (!NT_SUCCESS(RkgProcessQueryPt(Proc, 0, &Q)) || Q.RootPa == 0) {
+      continue;
+    }
+    RowBytes = Width * 4u;
+    if (W == NULL) {
+      W = (RKG_DISP_BLT_WALK *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*W), 'ZmdW');
+      if (W == NULL) { continue; }
+      RtlZeroMemory(W, sizeof(*W));
+    }
+    if (Ram == NULL) {
+      Ram = MmGetPhysicalMemoryRanges();
+      if (Ram == NULL) { continue; }
+    }
+    if (RowBuf == NULL || BufWidth != RowBytes) {
+      if (RowBuf != NULL) { ExFreePool(RowBuf); RowBuf = NULL; }
+      RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, RowBytes, 'ZmdR');
+      if (RowBuf == NULL) { continue; }
+      BufWidth = RowBytes;
+    }
+    if (W->Root != (Q.RootPa & ~0xFFFULL)) {
+      W->Root = Q.RootPa & ~0xFFFULL;
+      W->Leaf = 0;
+    }
+    W->Ram = Ram;
+
+    for (y = 0; y < Height; y++) {
+      if (!RkgDispBltReadVa(W, Va + (ULONG64)y * Pitch, RowBytes, RowBuf, &Why)) {
+        break;
+      }
+      RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
+    }
+    if (y == Height) {
+      KeMemoryBarrier();
+      Copies = InterlockedIncrement(&g_ZumaBltSeq);
+      if (Copies <= 4 || (Copies % 600) == 0) {
+        PULONG Px = (PULONG)RowBuf;
+        GpuLog('I', "zumadisp: blt copy #%ld %ux%u va=0x%llx first=0x%08x",
+               Copies, Width, Height, Va, (Px != NULL) ? Px[0] : 0);
+      }
+    }
+  }
+}
+
 static NTSTATUS
 ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ const DXGKARG_PRESENT *P)
 {
@@ -346,25 +435,31 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   UseSrc = (Probe.DstVa == 0 || DstScore <= SrcScore) ? TRUE : FALSE;
   BaseVa = UseSrc ? Probe.SrcVa : Probe.DstVa;
   UsePitch = UseSrc ? SrcPitch : DstPitch;
+  BaseVa += (ULONG64)SrcTop * UsePitch + (ULONG64)SrcLeft * 4u;
 
-  for (y = 0; y < Rows; y++) {
-    ULONG64 Va = BaseVa + (ULONG64)(SrcTop + (LONG)y) * UsePitch + (ULONG64)SrcLeft * 4u;
-    if (!RkgDispBltReadVa(W, Va, CopyW, RowBuf, &Why)) {
-      LogN = InterlockedIncrement(&ZBltLog);
-      if (LogN <= 8) {
-        GpuLog('W', "zumadisp: blt present #%ld read row %lu failed: %s", LogN, y, Why ? Why : "?");
-      }
-      break;
+  g_ZumaBltDisp = Disp;
+  g_ZumaBltPitch = UsePitch;
+  g_ZumaBltWidth = Width;
+  g_ZumaBltHeight = Rows;
+  g_ZumaBltProc = hKmdProcess;
+  InterlockedExchange64(&g_ZumaBltVa, (LONG64)BaseVa);
+  InterlockedIncrement(&g_ZumaBltSeq);
+  if (InterlockedCompareExchange(&g_ZumaBltThreadStarted, 1, 0) == 0) {
+    HANDLE ThreadHandle = NULL;
+    NTSTATUS TSt = PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
+                                        ZumaDispBltCopyThread, NULL);
+    if (NT_SUCCESS(TSt)) {
+      ZwClose(ThreadHandle);
+    } else {
+      InterlockedExchange(&g_ZumaBltThreadStarted, 0);
     }
-    RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, CopyW);
   }
   ExFreePool(RowBuf);
   ExFreePool(W);
   ExFreePool(Ram);
-  KeMemoryBarrier();
   LogN = InterlockedIncrement(&ZBltLog);
   if (LogN <= 8 || (LogN % 600) == 0) {
-    GpuLog('I', "zumadisp: blt present #%ld %ux%u use %s srcVa=0x%llx/0x%llx dstVa=0x%llx/0x%llx pitch=%u/%u score=%llu/%llu format=%u rect=%ld,%ld-%ld,%ld",
+    GpuLog('I', "zumadisp: blt present #%ld queued %ux%u use %s srcVa=0x%llx/0x%llx dstVa=0x%llx/0x%llx pitch=%u/%u score=%llu/%llu format=%u rect=%ld,%ld-%ld,%ld",
            LogN, Width, Height, UseSrc ? "SRC" : "DST", Probe.SrcVa, (ULONG64)SrcPix0, Probe.DstVa,
            (ULONG64)DstPix0, SrcPitch, DstPitch, SrcScore, DstScore, SrcInfo.Format,
            P->SrcRect.left, P->SrcRect.top, P->SrcRect.right, P->SrcRect.bottom);
