@@ -1097,6 +1097,15 @@ NTSTATUS APIENTRY RkgDxgkCreateAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXGKA
              "(ManagedPrimary) is not exempt; logged once", A, RkgDdiLevelName(RKG_DDI_LEVEL), (ULONG)Priv.Base.Flags, Set);
     }
     Info->FlagsWddm2.Cached = XaFlags.Cached;        // 其余分配的 CPU 映射为写合并；跨适配器堆见上文
+#ifdef ZUMA_MALI_G715
+    if (Info->FlagsWddm2.Cached == 0u && Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled &&
+        Set == RKG_ALLOC_CACHED_SEG_SET && !Primary && !History && Std == NULL &&
+        (A->PrivFlags & RKG_ALLOC_PRIV_F_UNCACHED) == 0u &&
+        A->Width == Dev->ZumaDisp->Width && A->Height == Dev->ZumaDisp->Height &&
+        Info->FlagsWddm2.CpuVisible != 0u) {
+      Info->FlagsWddm2.Cached = 1u;
+    }
+#endif
     if (Info->FlagsWddm2.Cached == 0u && (A->PrivFlags & RKG_ALLOC_PRIV_F_CPU_CACHED) != 0) {
       // UMD 要了可缓存的 CPU 映射：光圈段上的普通设备分配按判定报 Cached，映射由 VidMm 建成可缓存内存、
       // 一致性也由它负责；组合不合格时照旧报 0（映射仍是写合并），第一次写原因。

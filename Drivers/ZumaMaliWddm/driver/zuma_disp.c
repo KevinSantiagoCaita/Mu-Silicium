@@ -115,6 +115,7 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
   PUCHAR        SrcBase = NULL;
   PUCHAR        DstBase;
   HANDLE        SrcAlloc = NULL;
+  PMDL          SrcMdl = NULL;
   ULONG         SrcMdlFlags = 0;
   ULONG         i;
   LARGE_INTEGER T0, T1;
@@ -148,6 +149,7 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
           SrcBase = (PUCHAR)S->KernelVa + Delta;
           SrcPitch = CandPitch;
           SrcAlloc = S->hAllocation;
+          SrcMdl = S->Mdl;
           SrcMdlFlags = (S->Mdl != NULL) ? (ULONG)S->Mdl->MdlFlags : 0u;
           break;
         }
@@ -156,6 +158,7 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
           SrcBase = (PUCHAR)S->KernelVa + Delta;
           SrcPitch = RowBytes;
           SrcAlloc = S->hAllocation;
+          SrcMdl = S->Mdl;
           SrcMdlFlags = (S->Mdl != NULL) ? (ULONG)S->Mdl->MdlFlags : 0u;
           break;
         }
@@ -168,7 +171,13 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
     ULONG y;
     ULONG64 CopyUs = 0;
     static volatile LONG BenchDone = 0;
+    LARGE_INTEGER Tf;
+    ULONG64 FlushUs = 0;
     T0 = KeQueryPerformanceCounter(NULL);
+    if (SrcMdl != NULL) {
+      KeFlushIoBuffers(SrcMdl, TRUE, TRUE);
+    }
+    Tf = KeQueryPerformanceCounter(NULL);
     DstBase = (PUCHAR)Disp->FbVa;
     if (InterlockedCompareExchange(&BenchDone, 1, 0) == 0 && Disp->QpcFreq.QuadPart > 0) {
       PUCHAR RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, RowBytes, ZUMA_DISP_TAG);
@@ -204,12 +213,13 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
     KeMemoryBarrier();
     T1 = KeQueryPerformanceCounter(NULL);
     if (Disp->QpcFreq.QuadPart > 0) {
-      CopyUs = (ULONG64)(((T1.QuadPart - T0.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
+      FlushUs = (ULONG64)(((Tf.QuadPart - T0.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
+      CopyUs = (ULONG64)(((T1.QuadPart - Tf.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
     }
     Copies = InterlockedIncrement(&Disp->CopyCount);
     if (Copies <= 16 || (Copies % 300) == 0) {
-      GpuLog('I', "zumadisp: copy #%ld off=0x%llx alloc=%p srcPitch=%u dstPitch=%u copyUs=%llu mdlFlags=0x%x",
-             Copies, OffsetBytes, SrcAlloc, SrcPitch, Disp->Pitch, CopyUs, SrcMdlFlags);
+      GpuLog('I', "zumadisp: copy #%ld off=0x%llx alloc=%p srcPitch=%u dstPitch=%u flushUs=%llu copyUs=%llu mdlFlags=0x%x",
+             Copies, OffsetBytes, SrcAlloc, SrcPitch, Disp->Pitch, FlushUs, CopyUs, SrcMdlFlags);
     }
   } else {
     LONG Miss = InterlockedIncrement(&Disp->CopyMissCount);
