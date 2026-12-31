@@ -863,7 +863,7 @@ ZumaDispSetVidPnSourceVisibility (_In_ CONST HANDLE hAdapter,
   if (Disp != NULL && pArgs != NULL) {
     static volatile LONG VisCount = 0;
     LONG N = InterlockedIncrement(&VisCount);
-    if (N <= 8) {
+    if (N <= 8 || pArgs->Visible) {
       GpuLog('I', "zumadisp: visibility #%ld visible=%u source=%u", N, (ULONG)pArgs->Visible,
              (ULONG)pArgs->VidPnSourceId);
     }
@@ -929,6 +929,15 @@ ZumaDispSetVidPnSourceAddress (_In_ CONST HANDLE hAdapter,
   if (Dev == NULL || Dev->ZumaDisp == NULL || pArgs == NULL) {
     return STATUS_SUCCESS;
   }
+  {
+    static volatile LONG AddrLog = 0;
+    LONG N = InterlockedIncrement(&AddrLog);
+    if (N <= 8) {
+      GpuLog('I', "zumadisp: SetVidPnSourceAddress #%ld src=%u addr=0x%llx seg=%u",
+             N, (ULONG)pArgs->VidPnSourceId, (ULONG64)pArgs->PrimaryAddress.QuadPart,
+             (ULONG)pArgs->PrimarySegment);
+    }
+  }
   return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->PrimaryAddress.QuadPart);
 }
 
@@ -939,6 +948,15 @@ ZumaDispSetVidPnSourceAddressWithMpo (_In_ CONST HANDLE hAdapter,
   struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
   if (Dev == NULL || Dev->ZumaDisp == NULL || pArgs == NULL) {
     return STATUS_SUCCESS;
+  }
+  {
+    static volatile LONG MpoLog = 0;
+    LONG N = InterlockedIncrement(&MpoLog);
+    if (N <= 8) {
+      GpuLog('I', "zumadisp: SetVidPnSourceAddressWithMpo #%ld src=%u planes=%u enabled=%u",
+             N, (ULONG)pArgs->VidPnSourceId, pArgs->PlaneCount,
+             (ULONG)((pArgs->PlaneCount > 0 && pArgs->pPlanes != NULL) ? pArgs->pPlanes[0].Enabled : 0));
+    }
   }
   if (pArgs->PlaneCount > 0 && pArgs->pPlanes != NULL && pArgs->pPlanes[0].Enabled) {
     return ZumaDispQueueFlip(Dev->ZumaDisp, pArgs->pPlanes[0].AllocationAddress.QuadPart);
@@ -953,6 +971,17 @@ ZumaDispSetVidPnSourceAddressWithMpo3 (_In_ CONST HANDLE hAdapter,
   struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)hAdapter;
   if (Dev == NULL || Dev->ZumaDisp == NULL || pArgs == NULL) {
     return STATUS_SUCCESS;
+  }
+  {
+    static volatile LONG Mpo3Log = 0;
+    LONG N = InterlockedIncrement(&Mpo3Log);
+    if (N <= 8) {
+      GpuLog('I', "zumadisp: SetVidPnSourceAddressWithMpo3 #%ld src=%u planes=%u p0=%p enabled=%u ctx=%u",
+             N, (ULONG)pArgs->VidPnSourceId, pArgs->PlaneCount,
+             (PVOID)((pArgs->PlaneCount > 0 && pArgs->ppPlanes != NULL) ? pArgs->ppPlanes[0] : NULL),
+             (ULONG)((pArgs->PlaneCount > 0 && pArgs->ppPlanes != NULL && pArgs->ppPlanes[0] != NULL) ? pArgs->ppPlanes[0]->InputFlags.Enabled : 0),
+             (ULONG)((pArgs->PlaneCount > 0 && pArgs->ppPlanes != NULL && pArgs->ppPlanes[0] != NULL) ? pArgs->ppPlanes[0]->ContextCount : 0));
+    }
   }
   if (pArgs->PlaneCount > 0 && pArgs->ppPlanes != NULL && pArgs->ppPlanes[0] != NULL &&
       pArgs->ppPlanes[0]->InputFlags.Enabled &&

@@ -225,6 +225,20 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
   uint32_t                     Kind = RkgDispCalcPresentClass(P->Flags.Value);
   LONG                         Nth;
 
+#ifdef ZUMA_MALI_G715
+  if (C != NULL && C->Dev != NULL && C->Dev->ZumaDisp != NULL && C->Dev->ZumaDisp->Enabled) {
+    static volatile LONG ZumaPresentLog = 0;
+    LONG ZN = InterlockedIncrement(&ZumaPresentLog);
+    if (ZN <= 16) {
+      GpuLog('I', "zumadisp: Present #%ld flags=0x%x blt=%u fill=%u flip=%u ctx=%p nul=%u dma=%p size=%u allocinfo=%p src=%u dst=%u",
+             ZN, P->Flags.Value, (ULONG)P->Flags.Blt, (ULONG)P->Flags.ColorFill,
+             (ULONG)(P->Flags.Flip || P->Flags.FlipWithNoWait || P->Flags.RedirectedFlip || P->Flags.FlipWithMultiPlaneOverlay),
+             hContext, (ULONG)((C != NULL) ? C->Null : 0), P->pDmaBuffer, P->DmaSize, P->pAllocationInfo,
+             P->NumSrcAllocations, P->NumDstAllocations);
+    }
+  }
+#endif
+
   /* 有显示上下文时按四类计数；返回 NOT_SUPPORTED 的另计一个总数。开关不设（Disp == NULL）时
      不访问任何状态，日志与返回码与没有显示上下文时相同。 */
   if (Disp != NULL) {
