@@ -169,6 +169,46 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
 }
 
 static VOID
+ZumaDispCopyLatestFrame (_Inout_ PZUMA_DISP Disp)
+{
+  SIZE_T  FrameBytes;
+  ULONG   RowBytes;
+  PUCHAR  SrcBase = NULL;
+  ULONG   BestSeq = 0;
+  ULONG   i;
+  LONG    Copies;
+
+  if (Disp->FbVa == NULL) {
+    return;
+  }
+  RowBytes = Disp->Width * 4u;
+  FrameBytes = (SIZE_T)RowBytes * (SIZE_T)Disp->Height;
+
+  ExAcquireFastMutex(&Disp->SlotLock);
+  for (i = 0; i < ZUMA_DISP_SLOT_COUNT; i++) {
+    ZUMA_DISP_SLOT *S = &Disp->Slots[i];
+    if (S->Active && S->KernelVa != NULL && S->SizeBytes >= FrameBytes && S->MapSeq > BestSeq) {
+      BestSeq = S->MapSeq;
+      SrcBase = (PUCHAR)S->KernelVa;
+    }
+  }
+  if (SrcBase != NULL) {
+    PUCHAR DstBase = (PUCHAR)Disp->FbVa;
+    ULONG  y;
+    for (y = 0; y < Disp->Height; y++) {
+      RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
+                    SrcBase + (SIZE_T)y * RowBytes, RowBytes);
+    }
+    KeMemoryBarrier();
+    Copies = InterlockedIncrement(&Disp->CopyCount);
+    if (Copies <= 4 || (Copies % 600) == 0) {
+      GpuLog('I', "zumadisp: direct copy #%ld from slot seq %u", Copies, BestSeq);
+    }
+  }
+  ExReleaseFastMutex(&Disp->SlotLock);
+}
+
+static VOID
 ZumaDispFlipWorker (_In_ PVOID Context)
 {
   PZUMA_DISP Disp = (PZUMA_DISP)Context;
@@ -179,7 +219,11 @@ ZumaDispFlipWorker (_In_ PVOID Context)
   WaitObjs[1] = &Disp->StopEvent;
 
   for (;;) {
-    NTSTATUS St = KeWaitForMultipleObjects(2, WaitObjs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+    LARGE_INTEGER Timeout;
+    NTSTATUS St;
+
+    Timeout.QuadPart = -166667LL; /* 16.67 ms */
+    St = KeWaitForMultipleObjects(2, WaitObjs, WaitAny, Executive, KernelMode, FALSE, &Timeout, NULL);
     if (St == STATUS_WAIT_1 || Disp->Stopping) {
       break;
     }
@@ -190,6 +234,8 @@ ZumaDispFlipWorker (_In_ PVOID Context)
         Disp->FlippedSeq = Seq;
         ZumaDispCopyFrame(Disp, (ULONG64)Off);
       }
+    } else if (St == STATUS_TIMEOUT) {
+      ZumaDispCopyLatestFrame(Disp);
     }
   }
 
@@ -287,6 +333,7 @@ ZumaDispPagingAperture (_Inout_ struct _GPU_DEVICE *Dev,
       Disp->Slots[FreeIdx].MdlOffsetBytes = MdlOffPages << PAGE_SHIFT;
       Disp->Slots[FreeIdx].KernelVa = SlotVa;
       Disp->Slots[FreeIdx].Active = (SlotVa != NULL) ? TRUE : FALSE;
+      Disp->Slots[FreeIdx].MapSeq = (ULONG)InterlockedIncrement(&Disp->MapCounter);
     }
     ExReleaseFastMutex(&Disp->SlotLock);
 

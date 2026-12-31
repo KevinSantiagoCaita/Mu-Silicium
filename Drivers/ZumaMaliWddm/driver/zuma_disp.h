@@ -29,6 +29,7 @@ typedef struct _ZUMA_DISP_SLOT {
   ULONG   MdlOffsetBytes;
   PVOID   KernelVa;
   BOOLEAN Active;
+  ULONG   MapSeq;
 } ZUMA_DISP_SLOT;
 
 typedef struct _ZUMA_DISP {
@@ -77,6 +78,7 @@ typedef struct _ZUMA_DISP {
   volatile LONG             VsyncCount;
   volatile LONG             MapCount;
   volatile LONG             UnmapCount;
+  volatile LONG             MapCounter;
 } ZUMA_DISP, *PZUMA_DISP;
 
 /* Load-time registry switch: HKLM\SYSTEM\CurrentControlSet\Services\rk3588gpu\Parameters\ZumaDisplay */
