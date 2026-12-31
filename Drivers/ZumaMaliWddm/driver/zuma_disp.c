@@ -692,16 +692,68 @@ ZumaDispControlInterrupt (_In_ CONST HANDLE hAdapter,
 
   if (EnableInterrupt) {
     InterlockedExchange(&Disp->VsyncEnabled, 1);
-    if (Disp->VsyncTimer != NULL) {
+    if (Disp->HaveHwVsyncIrq && Disp->DeconVa != NULL) {
+      /* Clear stale pending bits and enable DECON0 TE_RISE (extra) + FRAME_START */
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u), (1u << 16));
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u), (1u << 12) | (1u << 13));
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0064u), (1u << 16));
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0060u), (1u << 12) | (1u << 4) | 1u);
+    } else if (Disp->VsyncTimer != NULL) {
       ExSetTimer(Disp->VsyncTimer, ZUMA_DISP_VSYNC_100NS, ZUMA_DISP_VSYNC_MS, NULL);
     }
   } else {
     InterlockedExchange(&Disp->VsyncEnabled, 0);
+    if (Disp->HaveHwVsyncIrq && Disp->DeconVa != NULL) {
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0060u), 0u);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0064u), 0u);
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u), (1u << 16));
+      WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u), (1u << 12) | (1u << 13));
+    }
     if (Disp->VsyncTimer != NULL) {
       ExCancelTimer(Disp->VsyncTimer, NULL);
     }
   }
   return STATUS_SUCCESS;
+}
+
+/* DIRQL hardware ISR for DECON0 GSIV 275 (frame_start) / 273 (extra/TE_RISE) */
+BOOLEAN
+ZumaDispIsr (_In_ struct _GPU_DEVICE *Dev)
+{
+  PZUMA_DISP Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
+  ULONG Pend, PendEx;
+  BOOLEAN Claimed = FALSE;
+
+  if (Disp == NULL || !Disp->Enabled || !Disp->HaveHwVsyncIrq || Disp->DeconVa == NULL) {
+    return FALSE;
+  }
+
+  PendEx = READ_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u));
+  if ((PendEx & (1u << 16)) != 0u) {
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u), (1u << 16));
+    Claimed = TRUE;
+  }
+  Pend = READ_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u));
+  if ((Pend & ((1u << 12) | (1u << 13))) != 0u) {
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u), Pend & ((1u << 12) | (1u << 13)));
+    Claimed = TRUE;
+  }
+  if (!Claimed) {
+    return FALSE;
+  }
+
+  if (InterlockedCompareExchange(&Disp->VsyncEnabled, 0, 0) != 0) {
+    DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
+    RtlZeroMemory(&Data, sizeof(Data));
+    Data.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+    Data.CrtcVsync.VidPnTargetId = ZUMA_DISP_CHILD_UID;
+    Data.CrtcVsync.PhysicalAddress.QuadPart = InterlockedCompareExchange64(&Disp->ActivePrimaryAddr, 0, 0);
+    Dev->Iface.DxgkCbNotifyInterrupt(Dev->DxgkDeviceHandle, &Data);
+    Dev->Iface.DxgkCbQueueDpc(Dev->DxgkDeviceHandle);
+    InterlockedIncrement(&Disp->VsyncCount);
+    InterlockedIncrement(&Disp->HwVsyncIrqCount);
+  }
+  return TRUE;
 }
 
 /* ---- VidPN DDIs ---- */
@@ -1745,7 +1797,14 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
   GpuLog('I', "zumadisp: started OK pa=0x%llx va=%p %ux%u pitch=%u fbsize=0x%Ix",
          (ULONGLONG)Disp->FbPhys.QuadPart, Disp->FbVa, Disp->Width, Disp->Height, Disp->Pitch, Disp->FbSize);
 
-  /* Map DECON0 main + active DPUF0.L0 and allocate <4GB contiguous back buffer for hw page-flip */
+  /* Map DECON0 main + active DPUF0.L0 and check for hardware DECON0 VSync IRQ (GSIV 275/273) */
+  if (Dev->IrqCreated >= 4u) {
+    Disp->HaveHwVsyncIrq = TRUE;
+    GpuLog('I', "decon0.vsync: HW IRQ mode ENABLED (irqs=%u)", Dev->IrqCreated);
+  } else {
+    Disp->HaveHwVsyncIrq = FALSE;
+    GpuLog('I', "decon0.vsync: software timer mode (irqs=%u, rebuild UEFI for GSIV 275/273)", Dev->IrqCreated);
+  }
   {
     /* Boost MIF, INT, G3D (Mali-G715), and DISP clocks live via ACPM channel 0 */
     PHYSICAL_ADDRESS SramPa, MboxPa;
@@ -1925,6 +1984,12 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
   Disp->Enabled = FALSE;
   ZumaDispBltStop();
   InterlockedExchange(&Disp->VsyncEnabled, 0);
+  if (Disp->HaveHwVsyncIrq && Disp->DeconVa != NULL) {
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0060u), 0u);
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0064u), 0u);
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0074u), (1u << 16));
+    WRITE_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0070u), (1u << 12) | (1u << 13));
+  }
 
   if (Disp->VsyncTimer != NULL) {
     ExDeleteTimer(Disp->VsyncTimer, TRUE, TRUE, NULL);

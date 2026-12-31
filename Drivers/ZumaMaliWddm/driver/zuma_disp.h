@@ -73,6 +73,10 @@ typedef struct _ZUMA_DISP {
   PUCHAR                    DsimVa;
   UCHAR                     BrightnessLevel;
 
+  /* Hardware DECON0 VSync IRQ (GSIV 275 frame_start / 273 extra TE_RISE) */
+  BOOLEAN                   HaveHwVsyncIrq;
+  volatile LONG             HwVsyncIrqCount;
+
   /* Aperture segment 1 MDL mappings (PASSIVE_LEVEL, protected by SlotLock) */
   FAST_MUTEX                SlotLock;
   ZUMA_DISP_SLOT            Slots[ZUMA_DISP_SLOT_COUNT];
@@ -153,5 +157,6 @@ NTSTATUS ZumaDispControlInterrupt(_In_ CONST HANDLE hAdapter,
                                   _In_ BOOLEAN EnableInterrupt);
 NTSTATUS ZumaDispQueryBrightnessInterface(_In_ struct _GPU_DEVICE *Dev,
                                           _In_ PQUERY_INTERFACE QueryInterface);
+BOOLEAN ZumaDispIsr(_In_ struct _GPU_DEVICE *Dev);
 
 #endif /* ZUMA_MALI_G715 */

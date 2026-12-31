@@ -22,6 +22,10 @@
 #include "etw.h"                                    // MMU 故障事件（RkgEtwMmuFault，DPC 里调）
 #include "pfscene.h"                                // 页错误状态字的解码（RkgPfsFaultDecode，纯函数，DPC 里可调）
 
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
+
 static const char *GpuIrqName[RK3588GPU_IRQ_COUNT] = { "job", "mmu", "gpu" };
 
 // ---- 与 ISR 互斥：DxgkCbSynchronizeExecution --------------------------------------------------------------------------
@@ -838,6 +842,11 @@ RkgDxgkInterruptRoutine (IN_CONST_PVOID MiniportDeviceContext, IN_ULONG MessageN
   // 每个域都先调完再合成一个量，下面两处"GPU 三路没有位"的返回用同一个判断，两处不会不一致。新增与 GPU 不同电源域
   // 的域只改 device.c 的表，新增视频单元只改 video_hw.c 的次序表与该单元的描述，本函数不动。
   OtherIrq = FALSE;
+#ifdef ZUMA_MALI_G715
+  if (ZumaDispIsr(Dev)) {
+    OtherIrq = TRUE;
+  }
+#endif
   for (i = 0; i < RKG_IRQ_SINK_COUNT; i++) {         // 表的次序 = 认领次序；每个域都调、不短路（各自清自己的电平源）
     if (S->Domain[i].Isr(Dev)) {
       OtherIrq = TRUE;
