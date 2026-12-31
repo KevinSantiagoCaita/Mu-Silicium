@@ -753,7 +753,74 @@ UfsHwFindAdapter(
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
         KeMemoryBarrier();
 
-        /* A) Zero-data TEST UNIT READY (0x00, PrdtLength = 0) to isolate UTRL vs PRDT */
+        UfsRegSetDword(L"RbUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
+        UfsRegSetDword(L"RbUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+        UfsRegSetDword(L"RbUtrlDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+        UfsRegSetDword(L"Vs1144", UfsRead32(Ext, 0x1144U));
+        UfsRegSetDword(L"Vs1150", UfsRead32(Ext, 0x1150U));
+        UfsRegSetDword(L"Vs1154", UfsRead32(Ext, 0x1154U));
+        UfsRegSetDword(L"Vs1158", UfsRead32(Ext, 0x1158U));
+        UfsRegSetDword(L"Vs115C", UfsRead32(Ext, 0x115CU));
+
+        /* Read-only DME_GET(PA_PWRMODE=0x1571) to check if UniPro link is in FAST/SLOW/H8 */
+        if ((UfsRead32(Ext, UFSHCI_REG_HCS) & (1U << 3)) != 0U) {
+            ULONG Uw = 0;
+            UfsWrite32(Ext, UFSHCI_REG_IS, (1U << 10));
+            UfsWrite32(Ext, 0x94U, 0x15710000U); /* UICCMDARG1 = PA_PWRMODE */
+            UfsWrite32(Ext, 0x98U, 0U);          /* UICCMDARG2 */
+            UfsWrite32(Ext, 0x9CU, 0U);          /* UICCMDARG3 */
+            KeMemoryBarrier();
+            UfsWrite32(Ext, 0x90U, 0x01U);       /* DME_GET */
+            while (((UfsRead32(Ext, UFSHCI_REG_IS) & (1U << 10)) == 0U) && Uw < 50000U) {
+                StorPortStallExecution(1);
+                Uw++;
+            }
+            UfsRegSetDword(L"DmeIs", UfsRead32(Ext, UFSHCI_REG_IS));
+            UfsRegSetDword(L"DmeRes", UfsRead32(Ext, 0x98U));
+            UfsRegSetDword(L"DmePwrMode", UfsRead32(Ext, 0x9CU));
+            UfsWrite32(Ext, UFSHCI_REG_IS, (1U << 10));
+        }
+
+        /* A0) Zero-data TUR with ABL's exact NEXUS bit 0 = 0 (0xFFFFFFFE) */
+        UfsZeroUncached(Ucd, sizeof(*Ucd));
+        UfsZeroUncached(Utrd, sizeof(*Utrd));
+        Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+        Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
+        Ucd->Cmd.Lun = 0;
+        Ucd->Cmd.TaskTag = 0;
+        Utrd->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_NONE;
+        Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
+        Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+        Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+        Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
+        Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
+        Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+        Utrd->PrdtLength = 0;
+        KeMemoryBarrier();
+        UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus & ~1U);
+        KeMemoryBarrier();
+        UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
+        {
+            ULONG Elapsed = 0;
+            while (Elapsed < 50000U) {
+                if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) == 0U) break;
+                StorPortStallExecution(10);
+                Elapsed += 10;
+            }
+        }
+        KeMemoryBarrier();
+        UfsRegSetDword(L"Tur0Is", UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsRegSetDword(L"Tur0Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+        UfsRegSetDword(L"Tur0Ocs", Utrd->Dw2);
+        UfsRegSetDword(L"Tur0Resp",
+                       (ULONG)Ucd->Resp.Response | ((ULONG)Ucd->Resp.Status << 8));
+        if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) != 0U) {
+            UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
+            StorPortStallExecution(100);
+        }
+
+        /* A) Zero-data TEST UNIT READY (0x00, PrdtLength = 0) with NEXUS bit 0 = 1 */
         UfsZeroUncached(Ucd, sizeof(*Ucd));
         UfsZeroUncached(Utrd, sizeof(*Utrd));
         Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
