@@ -604,6 +604,13 @@ UfsHwFindAdapter(
     UfsRegSetDword(L"Ver", Ext->Ver);
     UfsRegSetDword(L"Hcs", Ext->Hcs);
     UfsRegSetDword(L"Hce", Ext->Hce);
+    UfsRegSetDword(L"InitAh8", UfsRead32(Ext, 0x18U));
+    UfsRegSetDword(L"InitIs", UfsRead32(Ext, UFSHCI_REG_IS));
+    UfsRegSetDword(L"InitIe", UfsRead32(Ext, UFSHCI_REG_IE));
+    UfsRegSetDword(L"InitUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
+    UfsRegSetDword(L"InitUtrlBaU", UfsRead32(Ext, UFSHCI_REG_UTRLBAU));
+    UfsRegSetDword(L"InitUtrlDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+    UfsRegSetDword(L"InitUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
 
     ZU_LOG("Found UFS @ 0x%llx: CAP=0x%08x VER=0x%08x HCS=0x%08x HCE=0x%08x",
            (ULONGLONG)PhysAddr.QuadPart, Ext->Cap, Ext->Ver, Ext->Hcs, Ext->Hce);
