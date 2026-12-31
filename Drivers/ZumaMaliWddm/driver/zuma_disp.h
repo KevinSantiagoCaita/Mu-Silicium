@@ -69,6 +69,10 @@ typedef struct _ZUMA_DISP {
   SIZE_T                    ScanPoolSize;
   volatile LONG             ZeroCopyFlips;
 
+  /* DSIM0 OLED brightness control (google-shoreline DCS 0x51) */
+  PUCHAR                    DsimVa;
+  UCHAR                     BrightnessLevel;
+
   /* Aperture segment 1 MDL mappings (PASSIVE_LEVEL, protected by SlotLock) */
   FAST_MUTEX                SlotLock;
   ZUMA_DISP_SLOT            Slots[ZUMA_DISP_SLOT_COUNT];
@@ -147,5 +151,7 @@ NTSTATUS ZumaDispQueryDeviceDescriptor(_In_ CONST PVOID MiniportDeviceContext,
 NTSTATUS ZumaDispControlInterrupt(_In_ CONST HANDLE hAdapter,
                                   _In_ CONST DXGK_INTERRUPT_TYPE InterruptType,
                                   _In_ BOOLEAN EnableInterrupt);
+NTSTATUS ZumaDispQueryBrightnessInterface(_In_ struct _GPU_DEVICE *Dev,
+                                          _In_ PQUERY_INTERFACE QueryInterface);
 
 #endif /* ZUMA_MALI_G715 */

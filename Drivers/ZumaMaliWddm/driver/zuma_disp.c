@@ -1489,6 +1489,131 @@ ZumaDispStopDeviceAndReleasePostDisplayOwnership (_In_ PVOID MiniportDeviceConte
   return STATUS_SUCCESS;
 }
 
+/* ---- DSIM0 OLED Brightness Control (google-shoreline DCS 0x51) ---- */
+
+static const GUID ZumaGuidBrightness = {
+  0xF5E57C29, 0x3D62, 0x4A91, { 0x9C, 0x4B, 0xC6, 0x9E, 0x2F, 0x2E, 0xA0, 0x52 }
+};
+/* Official WDK GUID_DEVINTERFACE_BRIGHTNESS = { 0xFDE5BBA4, 0xB3F9, 0x46FB, { 0xA7, 0xAA, 0x69, 0xAB, 0x9C, 0x7A, 0x3B, 0xB0 } } */
+static const GUID ZumaGuidBrightnessReal = {
+  0xFDE5BBA4, 0xB3F9, 0x46FB, { 0xA7, 0xAA, 0x69, 0xAB, 0x9C, 0x7A, 0x3B, 0xB0 }
+};
+
+static VOID
+ZumaDispBrightRef (_In_ PVOID Context)
+{
+  UNREFERENCED_PARAMETER(Context);
+}
+
+static NTSTATUS
+ZumaDispSetBrightnessInternal (_In_ PZUMA_DISP Disp, _In_ UCHAR Level)
+{
+  ULONG Dbv;
+  ULONG Word;
+  ULONG Spin;
+
+  if (Disp == NULL) {
+    return STATUS_INVALID_PARAMETER;
+  }
+  if (Level > 100u) {
+    Level = 100u;
+  }
+  Disp->BrightnessLevel = Level;
+  if (Disp->DsimVa == NULL) {
+    return STATUS_UNSUCCESSFUL;
+  }
+  /* Map 0..100% -> 4..2047 (12-bit normal DBV range for google-shoreline) */
+  Dbv = 4u + ((ULONG)Level * 2043u) / 100u;
+  Word = 0x51u | (((Dbv >> 8) & 0xFFu) << 8) | ((Dbv & 0xFFu) << 16);
+
+  for (Spin = 0; Spin < 5000u; Spin++) {
+    ULONG Fifo = READ_REGISTER_ULONG((PULONG)(Disp->DsimVa + 0x0068u));
+    if ((Fifo & ((1u << 11) | (1u << 9))) == 0u) {
+      break;
+    }
+    KeStallExecutionProcessor(10);
+  }
+  WRITE_REGISTER_ULONG((PULONG)(Disp->DsimVa + 0x005Cu), Word);
+  KeMemoryBarrier();
+  /* MIPI_DSI_DCS_LONG_WRITE (0x39), WC = 3 bytes */
+  WRITE_REGISTER_ULONG((PULONG)(Disp->DsimVa + 0x0058u), 0x39u | (3u << 8));
+  GpuLog('I', "dsim0.bright: level=%u%% dbv=0x%04x word=0x%08x", (ULONG)Level, Dbv, Word);
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispGetPossibleBrightness (_In_ PVOID Context,
+                               _In_ ULONG BufferSize,
+                               _Out_ PUCHAR LevelCount,
+                               _Out_writes_bytes_(BufferSize) PUCHAR BrightnessLevels)
+{
+  ULONG i;
+  UNREFERENCED_PARAMETER(Context);
+  if (LevelCount == NULL || BrightnessLevels == NULL || BufferSize < 101u) {
+    return STATUS_BUFFER_TOO_SMALL;
+  }
+  *LevelCount = 101u;
+  for (i = 0; i < 101u; i++) {
+    BrightnessLevels[i] = (UCHAR)i;
+  }
+  return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+ZumaDispSetBrightness (_In_ PVOID Context, _In_ UCHAR Brightness)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)Context;
+  if (Dev == NULL || Dev->ZumaDisp == NULL) {
+    return STATUS_UNSUCCESSFUL;
+  }
+  return ZumaDispSetBrightnessInternal(Dev->ZumaDisp, Brightness);
+}
+
+static NTSTATUS
+ZumaDispGetBrightness (_In_ PVOID Context, _Out_ PUCHAR Brightness)
+{
+  struct _GPU_DEVICE *Dev = (struct _GPU_DEVICE *)Context;
+  if (Dev == NULL || Dev->ZumaDisp == NULL || Brightness == NULL) {
+    return STATUS_UNSUCCESSFUL;
+  }
+  *Brightness = Dev->ZumaDisp->BrightnessLevel;
+  return STATUS_SUCCESS;
+}
+
+NTSTATUS
+ZumaDispQueryBrightnessInterface (_In_ struct _GPU_DEVICE *Dev,
+                                  _In_ PQUERY_INTERFACE QueryInterface)
+{
+  PDXGK_BRIGHTNESS_INTERFACE Bi;
+
+  UNREFERENCED_PARAMETER(ZumaGuidBrightness);
+  if (Dev == NULL || Dev->ZumaDisp == NULL || QueryInterface == NULL ||
+      QueryInterface->InterfaceType == NULL) {
+    return STATUS_NOT_SUPPORTED;
+  }
+  if (!IsEqualGUID(QueryInterface->InterfaceType, &ZumaGuidBrightnessReal)) {
+    return STATUS_NOT_SUPPORTED;
+  }
+  if (QueryInterface->Version != DXGK_BRIGHTNESS_INTERFACE_VERSION_1 ||
+      QueryInterface->Interface == NULL ||
+      QueryInterface->Size < sizeof(DXGK_BRIGHTNESS_INTERFACE)) {
+    GpuLog('W', "dsim0.bright: QueryInterface ver=%u size=%u (want ver=1 size=%Iu)",
+           (ULONG)QueryInterface->Version, (ULONG)QueryInterface->Size, sizeof(DXGK_BRIGHTNESS_INTERFACE));
+    return STATUS_NOT_SUPPORTED;
+  }
+  Bi = (PDXGK_BRIGHTNESS_INTERFACE)QueryInterface->Interface;
+  Bi->Size = (USHORT)sizeof(DXGK_BRIGHTNESS_INTERFACE);
+  Bi->Version = DXGK_BRIGHTNESS_INTERFACE_VERSION_1;
+  Bi->Context = Dev;
+  Bi->InterfaceReference = ZumaDispBrightRef;
+  Bi->InterfaceDereference = ZumaDispBrightRef;
+  Bi->GetPossibleBrightness = ZumaDispGetPossibleBrightness;
+  Bi->SetBrightness = ZumaDispSetBrightness;
+  Bi->GetBrightness = ZumaDispGetBrightness;
+  GpuLog('I', "dsim0.bright: DXGK_BRIGHTNESS_INTERFACE v1 handed out!");
+  return STATUS_SUCCESS;
+}
+
 /* ---- Hook table ---- */
 
 VOID
@@ -1709,6 +1834,13 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
     Disp->DeconVa = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
     Pa.QuadPart = 0x19900000LL;
     Disp->DppL0Va = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    Pa.QuadPart = 0x19440000LL;
+    Disp->DsimVa = (PUCHAR)MmMapIoSpaceEx(Pa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    Disp->BrightnessLevel = 80u;
+    if (Disp->DsimVa != NULL) {
+      GpuLog('I', "dsim0.bright: mapped DSIM0 0x19440000 va=%p (init brightness=%u%%)",
+             Disp->DsimVa, (ULONG)Disp->BrightnessLevel);
+    }
     Low.QuadPart = 0;
     High.QuadPart = 0xFFFFFFFFLL;
     Boundary.QuadPart = 0;
@@ -1822,6 +1954,10 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
   if (Disp->BackFbVa != NULL) {
     MmFreeContiguousMemorySpecifyCache(Disp->BackFbVa, Disp->FbSize, MmWriteCombined);
     Disp->BackFbVa = NULL;
+  }
+  if (Disp->DsimVa != NULL) {
+    MmUnmapIoSpace(Disp->DsimVa, 0x1000);
+    Disp->DsimVa = NULL;
   }
   if (Disp->DppL0Va != NULL) {
     MmUnmapIoSpace(Disp->DppL0Va, 0x1000);

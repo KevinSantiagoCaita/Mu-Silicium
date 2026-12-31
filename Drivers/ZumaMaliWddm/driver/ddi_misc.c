@@ -21,6 +21,9 @@
 #include "feature.h"          // 3.2 特性接口（读 FeatureProbe、回答 GUID_WDDM_INTERFACE_FEATURE，实体在 feature.c）
 #include "histbuf.h"          // 历史缓冲头的镜像结构与格式化拷贝的纯函数（与主机单测同一份）
 #include "dispout_ddcci.h"    // I2C 接口的两个 DDI 转到 DDC/CI 传输（实体在 dispout_ddcci.c）
+#ifdef ZUMA_MALI_G715
+#include "zuma_disp.h"
+#endif
 
 // 虚拟机数据（vm-data）：SetVirtualMachineData 的拒绝分类（vmpolicy.h 的 RkgPvSvmdReject，1..4）各记第一次，
 // 之后只计数。计数只进日志，不进 RKG_DIAG——0xE01 的布局与用户态共用，加字段要升 ABI。槽号 = 原因号（1..4），
@@ -559,6 +562,15 @@ NTSTATUS RkgDxgkQueryInterface(IN_CONST_PVOID MiniportDeviceContext, IN_PQUERY_I
     if (QueryInterface != NULL && QueryInterface->InterfaceType != NULL &&
         IsEqualGUID(QueryInterface->InterfaceType, &GUID_WDDM_INTERFACE_FEATURE)) {
         return RkgFeatureProvideInterface(MiniportDeviceContext, QueryInterface);
+    }
+#endif
+#ifdef ZUMA_MALI_G715
+    if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled &&
+        QueryInterface != NULL && QueryInterface->InterfaceType != NULL) {
+        NTSTATUS BSt = ZumaDispQueryBrightnessInterface(Dev, QueryInterface);
+        if (NT_SUCCESS(BSt)) {
+            return BSt;
+        }
     }
 #endif
     /* 仅提供 I2C 接口第 1 版（GUID_DEVINTERFACE_I2C）[SDK: km/dispmprt.h 的 DXGK_I2C_INTERFACE]。核对 Size 与 Version 后
