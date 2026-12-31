@@ -1098,12 +1098,22 @@ NTSTATUS APIENTRY RkgDxgkCreateAllocation(IN_CONST_HANDLE hAdapter, INOUT_PDXGKA
     }
     Info->FlagsWddm2.Cached = XaFlags.Cached;        // 其余分配的 CPU 映射为写合并；跨适配器堆见上文
 #ifdef ZUMA_MALI_G715
-    if (Info->FlagsWddm2.Cached == 0u && Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled &&
-        Set == RKG_ALLOC_CACHED_SEG_SET && !Primary && !History && Std == NULL &&
-        (A->PrivFlags & RKG_ALLOC_PRIV_F_UNCACHED) == 0u &&
-        A->Width == Dev->ZumaDisp->Width && A->Height == Dev->ZumaDisp->Height &&
-        Info->FlagsWddm2.CpuVisible != 0u) {
-      Info->FlagsWddm2.Cached = 1u;
+    if (Dev != NULL && Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled &&
+        A->Width == Dev->ZumaDisp->Width && A->Height == Dev->ZumaDisp->Height) {
+      static volatile LONG ZdAllocLog = 0;
+      LONG Ln = InterlockedIncrement(&ZdAllocLog);
+      BOOLEAN TriedCached = FALSE;
+      if (Info->FlagsWddm2.Cached == 0u && Set == RKG_ALLOC_CACHED_SEG_SET && !History && Std == NULL &&
+          (A->PrivFlags & RKG_ALLOC_PRIV_F_UNCACHED) == 0u && Info->FlagsWddm2.CpuVisible != 0u) {
+        Info->FlagsWddm2.Cached = 1u;
+        TriedCached = TRUE;
+      }
+      if (Ln <= 16) {
+        GpuLog('I', "zumadisp: alloc %p %ux%u set=%x prim=%u disp=%u hist=%u std=%u priv=%x cpuvis=%u cached=%u tried=%u",
+               A, A->Width, A->Height, Set, Primary ? 1u : 0u, Displayable ? 1u : 0u,
+               History ? 1u : 0u, (Std != NULL) ? 1u : 0u, (ULONG)A->PrivFlags,
+               (ULONG)Info->FlagsWddm2.CpuVisible, (ULONG)Info->FlagsWddm2.Cached, TriedCached ? 1u : 0u);
+      }
     }
 #endif
     if (Info->FlagsWddm2.Cached == 0u && (A->PrivFlags & RKG_ALLOC_PRIV_F_CPU_CACHED) != 0) {
