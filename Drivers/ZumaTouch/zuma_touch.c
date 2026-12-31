@@ -528,11 +528,10 @@ static VOID TouchPollTimerCb(PEX_TIMER Timer, PVOID Context) {
 
 static VOID TouchPollThread(PVOID Context) {
   ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Context;
-  LARGE_INTEGER Delay, QpcFreq, StartQpc, LastActiveQpc, LastFallbackQpc;
+  LARGE_INTEGER Delay, QpcFreq, StartQpc;
   KEVENT TickEvent;
   PEX_TIMER HiResTimer = NULL;
   PVOID WaitObjs[2];
-  BOOLEAN FastMode = FALSE;
   UCHAR Buf[32 + GOODIX_MAX_TOUCH * 32 + 4];
   HID_TOUCH_REPORT Report;
 
@@ -541,15 +540,13 @@ static VOID TouchPollThread(PVOID Context) {
   if (QpcFreq.QuadPart <= 0) {
     QpcFreq.QuadPart = 10000000LL;
   }
-  LastActiveQpc = StartQpc;
-  LastFallbackQpc = StartQpc;
 
-  Delay.QuadPart = -160000LL; /* 16 ms idle poll fallback */
+  Delay.QuadPart = -40000LL; /* 4 ms (250 Hz high-resolution poll) */
   KeInitializeEvent(&TickEvent, SynchronizationEvent, FALSE);
   HiResTimer = ExAllocateTimer(TouchPollTimerCb, &TickEvent, EX_TIMER_HIGH_RESOLUTION);
   if (HiResTimer != NULL) {
-    /* Start in cool 16 ms idle mode; jump to 4 ms (250 Hz) as soon as touch/IRQ goes active */
-    ExSetTimer(HiResTimer, -160000LL, 16, NULL);
+    /* Period parameter is in 100ns? No: ExSetTimer takes DueTime in 100ns (negative = relative), Period in ms */
+    ExSetTimer(HiResTimer, -40000LL, 4, NULL);
   }
   WaitObjs[0] = &TickEvent;
   WaitObjs[1] = &Ext->StopEvent;
@@ -558,9 +555,6 @@ static VOID TouchPollThread(PVOID Context) {
     ULONG HeadLen = Ext->TouchHeadLen ? Ext->TouchHeadLen : 8u;
     ULONG PtLen   = Ext->PointStructLen ? Ext->PointStructLen : 8u;
     ULONG InitLen = HeadLen + 2u * PtLen + 2u;
-    LARGE_INTEGER Now;
-    BOOLEAN IrqAsserted = TRUE;
-    BOOLEAN IdleElapsed;
 
     if (HiResTimer != NULL) {
       NTSTATUS Ws = KeWaitForMultipleObjects(2, WaitObjs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
@@ -568,31 +562,6 @@ static VOID TouchPollThread(PVOID Context) {
     } else {
       KeWaitForSingleObject(&Ext->StopEvent, Executive, KernelMode, FALSE, &Delay);
       if (Ext->Stopping) break;
-    }
-
-    Now = KeQueryPerformanceCounter(NULL);
-    IdleElapsed = (((Now.QuadPart - LastActiveQpc.QuadPart) * 1000LL) / QpcFreq.QuadPart) >= 200LL;
-
-    /* Gate SPI reads on Goodix active-LOW ts_irq (gpn0[0] = PinNBase+0x04 bit 0) when idle */
-    if (Ext->PinNBase != NULL) {
-      IrqAsserted = ((Rd32(Ext->PinNBase, 0x04u) & 1u) == 0u);
-    }
-    if (IdleElapsed && !IrqAsserted) {
-      /* Safety fallback SPI poll only once every 250 ms while idle */
-      if ((((Now.QuadPart - LastFallbackQpc.QuadPart) * 1000LL) / QpcFreq.QuadPart) < 250LL) {
-        if (FastMode && HiResTimer != NULL) {
-          ExSetTimer(HiResTimer, -160000LL, 16, NULL);
-          FastMode = FALSE;
-        }
-        continue;
-      }
-      LastFallbackQpc = Now;
-    } else if (IrqAsserted) {
-      LastActiveQpc = Now;
-      if (!FastMode && HiResTimer != NULL) {
-        ExSetTimer(HiResTimer, -40000LL, 4, NULL);
-        FastMode = TRUE;
-      }
     }
 
     Ext->Status.poll_count++;

@@ -399,84 +399,6 @@ ZumaDispCopyActiveAllocFrame (_Inout_ PZUMA_DISP Disp)
 }
 
 static VOID
-ZumaDispApplyDvfsProfile (_Inout_ PZUMA_DISP Disp, _In_ BOOLEAN Active)
-{
-  static const struct { ULONG Dom; ULONG ActiveKhz; ULONG IdleKhz; const char *Name; } Clks[] = {
-    { 0u,  3744000u, 1352000u, "MIF" },
-    { 1u,  1066000u,  533000u, "INT" },
-    { 2u,  1704000u, 1197000u, "CL0" },
-    { 3u,  2367000u, 1572000u, "CL1" },
-    { 4u,  2914000u, 1745000u, "CL2" },
-    { 7u,   890000u,  445000u, "G3D1" },
-    { 8u,   890000u,  445000u, "G3D0" },
-    { 14u,  664000u,  400000u, "DISP" },
-  };
-  PUCHAR Sram = Disp->AcpmSramVa;
-  PUCHAR Mbox = Disp->AcpmMboxVa;
-  ULONG Ch0Desc = Disp->AcpmCh0Desc;
-  ULONG TxFrontOff, TxBaseOff, RxRearOff, RxFrontOff, RxBaseOff, Qlen, Mlen, k;
-  static volatile LONG LogCnt = 0;
-  BOOLEAN Verbose;
-
-  if (Sram == NULL || Mbox == NULL || Ch0Desc == 0u) {
-    return;
-  }
-  TxFrontOff = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x14u));
-  TxBaseOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x18u));
-  RxRearOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x28u));
-  RxFrontOff = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x2Cu));
-  RxBaseOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x30u));
-  Qlen       = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x34u));
-  Mlen       = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x38u));
-  if (Qlen == 0u || Qlen > 64u || Mlen < 16u || Mlen > 64u ||
-      TxFrontOff >= 0x58000u || RxRearOff >= 0x58000u || RxFrontOff >= 0x58000u ||
-      TxBaseOff + Qlen * Mlen > 0x58000u || RxBaseOff + Qlen * Mlen > 0x58000u) {
-    return;
-  }
-
-  Verbose = (InterlockedIncrement(&LogCnt) <= 12);
-  for (k = 0; k < ARRAYSIZE(Clks); k++) {
-    ULONG Front = READ_REGISTER_ULONG((PULONG)(Sram + TxFrontOff));
-    ULONG NextFront = (Front + 1u) % Qlen;
-    ULONG Slot = TxBaseOff + Front * Mlen;
-    ULONG TargetKhz = Active ? Clks[k].ActiveKhz : Clks[k].IdleKhz;
-    ULONG Spin;
-    BOOLEAN Ok = FALSE;
-
-    WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x00u), Clks[k].Dom);
-    WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x04u), TargetKhz);
-    WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x08u), 0u); /* ACPM_DVFS_FREQ_REQ */
-    WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x0Cu), (++Disp->AcpmSeq));
-    KeMemoryBarrier();
-    WRITE_REGISTER_ULONG((PULONG)(Sram + TxFrontOff), NextFront);
-    KeMemoryBarrier();
-    WRITE_REGISTER_ULONG((PULONG)(Mbox + 0x40u), 1u); /* INTGR1 bit 0 */
-    for (Spin = 0; Spin < 2500u; Spin++) {
-      ULONG RxF = READ_REGISTER_ULONG((PULONG)(Sram + RxFrontOff));
-      ULONG RxR = READ_REGISTER_ULONG((PULONG)(Sram + RxRearOff));
-      if (RxF != RxR) {
-        ULONG RSlot = RxBaseOff + RxR * Mlen;
-        ULONG R0 = READ_REGISTER_ULONG((PULONG)(Sram + RSlot + 0x00u));
-        ULONG R1 = READ_REGISTER_ULONG((PULONG)(Sram + RSlot + 0x04u));
-        WRITE_REGISTER_ULONG((PULONG)(Sram + RxRearOff), RxF);
-        if (Verbose) {
-          GpuLog('I', "zuma.dvfs: [%s] %s dom=%lu %lu kHz -> r0=0x%x r1=0x%x",
-                 Active ? "ACTIVE" : "IDLE", Clks[k].Name, Clks[k].Dom, TargetKhz, R0, R1);
-        }
-        Ok = TRUE;
-        break;
-      }
-      KeStallExecutionProcessor(20);
-    }
-    if (!Ok && Verbose) {
-      GpuLog('W', "zuma.dvfs: [%s] %s dom=%lu %lu kHz -> TIMEOUT",
-             Active ? "ACTIVE" : "IDLE", Clks[k].Name, Clks[k].Dom, TargetKhz);
-    }
-  }
-  InterlockedExchange(&Disp->AcpmBoosted, Active ? 1 : 0);
-}
-
-static VOID
 ZumaDispFlipWorker (_In_ PVOID Context)
 {
   PZUMA_DISP Disp = (PZUMA_DISP)Context;
@@ -509,34 +431,18 @@ ZumaDispFlipWorker (_In_ PVOID Context)
     }
     if (Disp->QpcFreq.QuadPart > 0) {
       LARGE_INTEGER Now = KeQueryPerformanceCounter(NULL);
-      /* Dynamic idle/active ACPM DVFS scaling (boost immediately on flip, cool down after 300ms idle) */
-      if (Disp->AcpmCh0Desc != 0u) {
-        LONG CurFlips = InterlockedCompareExchange(&Disp->FlipCount, 0, 0);
-        if (CurFlips != Disp->AcpmLastFlipSeen) {
-          Disp->AcpmLastFlipSeen = CurFlips;
-          Disp->AcpmLastActiveQpc = Now.QuadPart;
-          if (InterlockedCompareExchange(&Disp->AcpmBoosted, 0, 0) == 0) {
-            ZumaDispApplyDvfsProfile(Disp, TRUE);
-          }
-        } else if (InterlockedCompareExchange(&Disp->AcpmBoosted, 0, 0) != 0 &&
-                   Disp->AcpmLastActiveQpc > 0 &&
-                   (((Now.QuadPart - Disp->AcpmLastActiveQpc) * 1000LL) / Disp->QpcFreq.QuadPart) >= 300LL) {
-          ZumaDispApplyDvfsProfile(Disp, FALSE);
-        }
-      }
       if (LastStatQpc == 0 || (Now.QuadPart - LastStatQpc) >= Disp->QpcFreq.QuadPart) {
         ULONG Pa0 = (Disp->DppL0Va != NULL) ? READ_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0040u)) : 0u;
         ULONG Shd = (Disp->DppL0Va != NULL) ? READ_REGISTER_ULONG((PULONG)(Disp->DppL0Va + 0x0440u)) : 0u;
         ULONG ShdUp = (Disp->DeconVa != NULL) ? READ_REGISTER_ULONG((PULONG)(Disp->DeconVa + 0x0050u)) : 0u;
         LastStatQpc = Now.QuadPart;
-        GpuLog('I', "zdisp.stat: vsync=%ld hwirq=%ld flips=%ld zc=%ld copy=%ld miss=%ld dvfs=%ld pa0=0x%08x shd=0x%08x shdup=0x%08x",
+        GpuLog('I', "zdisp.stat: vsync=%ld hwirq=%ld flips=%ld zc=%ld copy=%ld miss=%ld pa0=0x%08x shd=0x%08x shdup=0x%08x",
                InterlockedCompareExchange(&Disp->VsyncCount, 0, 0),
                InterlockedCompareExchange(&Disp->HwVsyncIrqCount, 0, 0),
                InterlockedCompareExchange(&Disp->FlipCount, 0, 0),
                InterlockedCompareExchange(&Disp->ZeroCopyFlips, 0, 0),
                InterlockedCompareExchange(&Disp->CopyCount, 0, 0),
                InterlockedCompareExchange(&Disp->CopyMissCount, 0, 0),
-               InterlockedCompareExchange(&Disp->AcpmBoosted, 0, 0),
                Pa0, Shd, ShdUp);
       }
     }
@@ -1982,7 +1888,7 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
     GpuLog('I', "decon0.vsync: software timer mode (irqs=%u, rebuild UEFI for GSIV 275/273)", Dev->IrqCreated);
   }
   {
-    /* Map ACPM channel 0 persistently for dynamic idle/active DVFS scaling */
+    /* Boost MIF, INT, G3D (Mali-G715), and DISP clocks live via ACPM channel 0 */
     PHYSICAL_ADDRESS SramPa, MboxPa;
     PUCHAR Sram, Mbox;
     SramPa.QuadPart = 0x15700000LL;
@@ -2003,23 +1909,64 @@ ZumaDispStart (_Inout_ struct _GPU_DEVICE *Dev,
           }
         }
       }
-      if (Ch0Desc != 0u) {
-        Disp->AcpmSramVa = Sram;
-        Disp->AcpmMboxVa = Mbox;
-        Disp->AcpmSeq = 10u;
-        Disp->AcpmLastActiveQpc = KeQueryPerformanceCounter(NULL).QuadPart;
-        Disp->AcpmLastFlipSeen = InterlockedCompareExchange(&Disp->FlipCount, 0, 0);
-        KeMemoryBarrier();
-        Disp->AcpmCh0Desc = Ch0Desc;
-        ZumaDispApplyDvfsProfile(Disp, TRUE);
-      } else {
-        MmUnmapIoSpace(Sram, 0x58000u);
-        MmUnmapIoSpace(Mbox, 0x1000u);
+      if (Ch0Desc != 0) {
+        static const struct { ULONG Dom; ULONG Khz; const char *Name; } Clks[] = {
+          { 0u,  3744000u, "MIF" },
+          { 1u,  1066000u, "INT" },
+          { 7u,   890000u, "G3D1" },
+          { 8u,   890000u, "G3D0" },
+          { 14u,  664000u, "DISP" },
+        };
+        ULONG TxFrontOff = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x14u));
+        ULONG TxBaseOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x18u));
+        ULONG RxRearOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x28u));
+        ULONG RxFrontOff = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x2Cu));
+        ULONG RxBaseOff  = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x30u));
+        ULONG Qlen       = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x34u));
+        ULONG Mlen       = READ_REGISTER_ULONG((PULONG)(Sram + Ch0Desc + 0x38u));
+        if (Qlen > 0 && Qlen <= 64u && Mlen >= 16u && Mlen <= 64u &&
+            TxFrontOff < 0x58000u && RxRearOff < 0x58000u && RxFrontOff < 0x58000u &&
+            TxBaseOff + Qlen * Mlen <= 0x58000u && RxBaseOff + Qlen * Mlen <= 0x58000u) {
+          ULONG k;
+          for (k = 0; k < ARRAYSIZE(Clks); k++) {
+            ULONG Front = READ_REGISTER_ULONG((PULONG)(Sram + TxFrontOff));
+            ULONG NextFront = (Front + 1u) % Qlen;
+            ULONG Slot = TxBaseOff + Front * Mlen;
+            ULONG Spin;
+            BOOLEAN Ok = FALSE;
+            WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x00u), Clks[k].Dom);
+            WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x04u), Clks[k].Khz);
+            WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x08u), 0u); /* ACPM_DVFS_FREQ_REQ */
+            WRITE_REGISTER_ULONG((PULONG)(Sram + Slot + 0x0Cu), 10u + k);
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(Sram + TxFrontOff), NextFront);
+            KeMemoryBarrier();
+            WRITE_REGISTER_ULONG((PULONG)(Mbox + 0x40u), 1u); /* INTGR1 bit 0 */
+            for (Spin = 0; Spin < 2500u; Spin++) {
+              ULONG RxF = READ_REGISTER_ULONG((PULONG)(Sram + RxFrontOff));
+              ULONG RxR = READ_REGISTER_ULONG((PULONG)(Sram + RxRearOff));
+              if (RxF != RxR) {
+                ULONG RSlot = RxBaseOff + RxR * Mlen;
+                ULONG R0 = READ_REGISTER_ULONG((PULONG)(Sram + RSlot + 0x00u));
+                ULONG R1 = READ_REGISTER_ULONG((PULONG)(Sram + RSlot + 0x04u));
+                WRITE_REGISTER_ULONG((PULONG)(Sram + RxRearOff), RxF);
+                GpuLog('I', "zuma.dvfs: %s dom=%lu %lu kHz -> r0=0x%x r1=0x%x",
+                       Clks[k].Name, Clks[k].Dom, Clks[k].Khz, R0, R1);
+                Ok = TRUE;
+                break;
+              }
+              KeStallExecutionProcessor(20);
+            }
+            if (!Ok) {
+              GpuLog('W', "zuma.dvfs: %s dom=%lu %lu kHz -> TIMEOUT",
+                     Clks[k].Name, Clks[k].Dom, Clks[k].Khz);
+            }
+          }
+        }
       }
-    } else {
-      if (Sram != NULL) { MmUnmapIoSpace(Sram, 0x58000u); }
-      if (Mbox != NULL) { MmUnmapIoSpace(Mbox, 0x1000u); }
     }
+    if (Sram != NULL) { MmUnmapIoSpace(Sram, 0x58000u); }
+    if (Mbox != NULL) { MmUnmapIoSpace(Mbox, 0x1000u); }
   }
 
   {
@@ -2155,18 +2102,6 @@ ZumaDispStop (_Inout_ struct _GPU_DEVICE *Dev)
   if (Disp->BackFbVa != NULL) {
     MmFreeContiguousMemorySpecifyCache(Disp->BackFbVa, Disp->FbSize, MmWriteCombined);
     Disp->BackFbVa = NULL;
-  }
-  if (Disp->AcpmCh0Desc != 0u) {
-    Disp->AcpmCh0Desc = 0u;
-    KeMemoryBarrier();
-  }
-  if (Disp->AcpmSramVa != NULL) {
-    MmUnmapIoSpace(Disp->AcpmSramVa, 0x58000u);
-    Disp->AcpmSramVa = NULL;
-  }
-  if (Disp->AcpmMboxVa != NULL) {
-    MmUnmapIoSpace(Disp->AcpmMboxVa, 0x1000u);
-    Disp->AcpmMboxVa = NULL;
   }
   if (Disp->DsimVa != NULL) {
     MmUnmapIoSpace(Disp->DsimVa, 0x1000);
