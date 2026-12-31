@@ -461,16 +461,24 @@ UfsHwFindAdapter(
 
     ConfigInfo->MaximumTransferLength = UFS_MAX_TRANSFER_BYTES;
     ConfigInfo->NumberOfPhysicalBreaks = UFS_MAX_PRDT_ENTRIES;
-    ConfigInfo->AlignmentMask = 0x3;
+    ConfigInfo->AlignmentMask = sizeof(ULONG) - 1U;
     ConfigInfo->NumberOfBuses = 1;
-    ConfigInfo->MaximumNumberOfTargets = 1;
+    ConfigInfo->MaximumNumberOfTargets = 2;
     ConfigInfo->MaximumNumberOfLogicalUnits = UFS_MAX_LUNS;
-    ConfigInfo->ScatterGather = FALSE;
+    if ((ConfigInfo->InitiatorBusId[0] <= 0) ||
+        ((UCHAR)ConfigInfo->InitiatorBusId[0] >= ConfigInfo->MaximumNumberOfTargets)) {
+        ConfigInfo->InitiatorBusId[0] = 1;
+    }
+    ConfigInfo->ScatterGather = TRUE;
     ConfigInfo->Master = TRUE;
     ConfigInfo->CachesData = FALSE;
     ConfigInfo->Dma64BitAddresses = SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED;
     ConfigInfo->MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
-    ConfigInfo->SynchronizationModel = StorSynchronizeFullDuplex;
+    ConfigInfo->SynchronizationModel = StorSynchronizeHalfDuplex;
+    ConfigInfo->InterruptSynchronizationMode = InterruptSupportNone;
+    ConfigInfo->MaxNumberOfIO = 1;
+    ConfigInfo->MaxIOsPerLun = 1;
+    ConfigInfo->InitialLunQueueDepth = 1;
 
     PhysAddr.QuadPart = (LONGLONG)ZUMA_UFS_HCI_PHYS;
     if (ConfigInfo->NumberOfAccessRanges > 0 && ConfigInfo->AccessRanges != NULL) {
