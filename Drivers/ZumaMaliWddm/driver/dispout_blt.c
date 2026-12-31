@@ -723,11 +723,29 @@ RkgDispBltPresent (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ const
 
   // 子矩形：SubRectCnt = 0 时用整块 SrcRect/DstRect；否则 pDstSubRects 给的是目的表面上的绝对坐标，
   // 源坐标按 SrcRect + (子矩形 - DstRect) 平移（不拉伸）[SDK: d3dkmddi.h 的 DXGK_PRESENTALLOCATIONINFO]。越界按 INVALID_PARAMETER 拒绝。
+  BOOLEAN UseUnion = FALSE;
+  RKG_DISP_BLT_RECT UnionRect;
+  RtlZeroMemory(&UnionRect, sizeof(UnionRect));
   Count = (P->SubRectCnt != 0) ? P->SubRectCnt : 1u;
   if (P->SubRectCnt != 0 && P->pDstSubRects == NULL) {
     return RkgDispBltReject(Why, "subrect list missing", STATUS_INVALID_PARAMETER);
   }
   if (Count > RKG_DISP_BLT_OPS_MAX) {
+#ifdef ZUMA_MALI_G715
+    if (Dev->ZumaDisp != NULL && Dev->ZumaDisp->Enabled && P->pDstSubRects != NULL) {
+      ULONG k;
+      UnionRect = RkgDispBltRectOf(P->pDstSubRects)[0];
+      for (k = 1; k < Count; k++) {
+        RKG_DISP_BLT_RECT R = RkgDispBltRectOf(P->pDstSubRects)[k];
+        if (R.left < UnionRect.left) { UnionRect.left = R.left; }
+        if (R.top < UnionRect.top) { UnionRect.top = R.top; }
+        if (R.right > UnionRect.right) { UnionRect.right = R.right; }
+        if (R.bottom > UnionRect.bottom) { UnionRect.bottom = R.bottom; }
+      }
+      UseUnion = TRUE;
+      Count = 1u;
+    } else
+#endif
     return RkgDispBltReject(Why, "too many subrects", STATUS_NOT_SUPPORTED);
   }
 
@@ -755,7 +773,7 @@ RkgDispBltPresent (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ const
 
   for (i = 0; i < Count; i++) {
     if (P->SubRectCnt != 0) {
-      Sub = RkgDispBltRectOf(P->pDstSubRects)[i];
+      Sub = UseUnion ? UnionRect : RkgDispBltRectOf(P->pDstSubRects)[i];
       if (Sub.left < P->DstRect.left || Sub.top < P->DstRect.top || Sub.right > P->DstRect.right ||
           Sub.bottom > P->DstRect.bottom || Sub.left >= Sub.right || Sub.top >= Sub.bottom) {
         return RkgDispBltReject(Why, "subrect outside DstRect", STATUS_INVALID_PARAMETER);

@@ -657,7 +657,7 @@ RkgDxgkPresentStub (IN_CONST_HANDLE hContext, INOUT_PDXGKARG_PRESENT pPresent)
     /* Pixels are copied directly to ZumaDisp->FbVa in RkgDispBltExecute after GPU retirement. */
     static volatile LONG ZumaBltLog = 0;
     LONG ZN = InterlockedIncrement(&ZumaBltLog);
-    if (ZN <= 8 || (ZN % 600) == 0) {
+    if (ZN <= 32 || (ZN % 256) == 0) {
       GpuLog(NT_SUCCESS(ZSt) ? 'I' : 'W', "zumadisp: RkgDispBltPresent #%ld flags=0x%x -> 0x%08x (%s)",
              ZN, P->Flags.Value, ZSt, ZWhy ? ZWhy : "?");
     }
