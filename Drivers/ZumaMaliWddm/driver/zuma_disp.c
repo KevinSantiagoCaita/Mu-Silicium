@@ -315,6 +315,12 @@ ZumaDispNotifyPresent (_Inout_ struct _GPU_DEVICE *Dev)
 {
   PZUMA_DISP Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
   if (Disp != NULL && Disp->Enabled && !Disp->Stopping) {
+    static volatile LONG NotifyCount = 0;
+    LONG N = InterlockedIncrement(&NotifyCount);
+    if (N <= 8) {
+      GpuLog('I', "zumadisp: notify present #%ld pending=0x%llx", N,
+             (ULONG64)InterlockedCompareExchange64(&Disp->PendingOffset, 0, 0));
+    }
     KeSetEvent(&Disp->FlipEvent, IO_NO_INCREMENT, FALSE);
   }
 }
@@ -369,7 +375,14 @@ ZumaDispQueryChildStatus (_In_ CONST PVOID MiniportDeviceContext,
   if (ChildStatus == NULL) {
     return STATUS_INVALID_PARAMETER;
   }
-  GpuLog('I', "zumadisp: QueryChildStatus uid=%u type=%u", ChildStatus->ChildUid, (ULONG)ChildStatus->Type);
+  {
+    static volatile LONG StatusCount = 0;
+    LONG N = InterlockedIncrement(&StatusCount);
+    if (N <= 8) {
+      GpuLog('I', "zumadisp: QueryChildStatus #%ld uid=%u type=%u", N, ChildStatus->ChildUid,
+             (ULONG)ChildStatus->Type);
+    }
+  }
   if (ChildStatus->ChildUid != ZUMA_DISP_CHILD_UID) {
     return STATUS_INVALID_PARAMETER;
   }
@@ -777,6 +790,12 @@ ZumaDispSetVidPnSourceVisibility (_In_ CONST HANDLE hAdapter,
   PZUMA_DISP          Disp = (Dev != NULL) ? Dev->ZumaDisp : NULL;
 
   if (Disp != NULL && pArgs != NULL) {
+    static volatile LONG VisCount = 0;
+    LONG N = InterlockedIncrement(&VisCount);
+    if (N <= 8) {
+      GpuLog('I', "zumadisp: visibility #%ld visible=%u source=%u", N, (ULONG)pArgs->Visible,
+             (ULONG)pArgs->VidPnSourceId);
+    }
     Disp->Visible = pArgs->Visible ? TRUE : FALSE;
     if (Disp->Visible) {
       KeSetEvent(&Disp->FlipEvent, IO_NO_INCREMENT, FALSE);
@@ -821,7 +840,12 @@ ZumaDispQueueFlip (_In_ PZUMA_DISP Disp, _In_ LONGLONG Addr)
   InterlockedExchange64(&Disp->PendingOffset, Addr);
   InterlockedExchange64(&Disp->ActivePrimaryAddr, Addr);
   InterlockedIncrement(&Disp->PendingSeq);
-  InterlockedIncrement(&Disp->FlipCount);
+  {
+    LONG Fn = InterlockedIncrement(&Disp->FlipCount);
+    if (Fn <= 8 || (Fn % 600) == 0) {
+      GpuLog('I', "zumadisp: flip #%ld addr=0x%llx", Fn, (ULONG64)Addr);
+    }
+  }
   KeInsertQueueDpc(&Disp->FlipDpc, NULL, NULL);
   return STATUS_SUCCESS;
 }
@@ -1009,24 +1033,6 @@ ZumaDispSetTimingsFromVidPn (_In_ CONST HANDLE hAdapter, IN_OUT_PDXGKARG_SETTIMI
   return STATUS_SUCCESS;
 }
 
-static NTSTATUS
-ZumaDispQueryConnectionChange (_In_ CONST HANDLE hAdapter, IN_PDXGKARG_QUERYCONNECTIONCHANGE pArgs)
-{
-  UNREFERENCED_PARAMETER(hAdapter);
-  if (pArgs != NULL) {
-    RtlZeroMemory(&pArgs->ConnectionChange, sizeof(pArgs->ConnectionChange));
-  }
-  return STATUS_SUCCESS;
-}
-
-static NTSTATUS
-ZumaDispDisplayDetectControl (_In_ CONST HANDLE hAdapter, IN_CONST_PDXGKARG_DISPLAYDETECTCONTROL pArgs)
-{
-  UNREFERENCED_PARAMETER(hAdapter);
-  UNREFERENCED_PARAMETER(pArgs);
-  return STATUS_SUCCESS;
-}
-
 /* ---- SystemDisplay & PostDisplay Ownership ---- */
 
 static NTSTATUS
@@ -1126,8 +1132,9 @@ ZumaDispHookDdi (_Inout_ PDRIVER_INITIALIZATION_DATA Init)
   Init->DxgkDdiGetMultiPlaneOverlayCaps = ZumaDispGetMultiPlaneOverlayCaps;
   Init->DxgkDdiCheckMultiPlaneOverlaySupport3 = ZumaDispCheckMultiPlaneOverlaySupport3;
   Init->DxgkDdiSetTimingsFromVidPn = ZumaDispSetTimingsFromVidPn;
-  Init->DxgkDdiQueryConnectionChange = ZumaDispQueryConnectionChange;
-  Init->DxgkDdiDisplayDetectControl = ZumaDispDisplayDetectControl;
+  /* Leave DxgkDdiQueryConnectionChange / DxgkDdiDisplayDetectControl NULL:
+     without DxgkCbIndicateConnectorChange notifications dxgkrnl would never
+     poll QueryChildStatus and would treat the panel as disconnected. */
   GpuLog('I', "zumadisp: Display DDIs hooked (ZumaDisplay=1)");
 }
 
