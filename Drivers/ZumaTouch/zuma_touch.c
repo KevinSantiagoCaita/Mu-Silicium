@@ -141,6 +141,8 @@ static UCHAR g_HidReportDescriptor[] = {
   0x25, 0x0A,       /* Logical Maximum (10) */
   0x81, 0x02,       /* Input (Data, Var, Abs) */
   0x09, 0x56,       /* Usage (Scan Time) */
+  0x55, 0x0C,       /* Unit Exponent (-4) = 100 us */
+  0x66, 0x01, 0x10, /* Unit (Seconds, SI Lin:Time) */
   0x75, 0x10,
   0x27, 0xFF, 0xFF, 0x00, 0x00,
   0x81, 0x02,       /* Input (Data, Var, Abs) */
@@ -516,22 +518,51 @@ static VOID TouchEvtGetFeature(
   VhfAsyncOperationComplete(VhfOperationHandle, St);
 }
 
+static VOID TouchPollTimerCb(PEX_TIMER Timer, PVOID Context) {
+  PKEVENT TickEv = (PKEVENT)Context;
+  UNREFERENCED_PARAMETER(Timer);
+  if (TickEv != NULL) {
+    KeSetEvent(TickEv, IO_NO_INCREMENT, FALSE);
+  }
+}
+
 static VOID TouchPollThread(PVOID Context) {
   ZUMA_TOUCH_EXT *Ext = (ZUMA_TOUCH_EXT *)Context;
-  LARGE_INTEGER Delay;
+  LARGE_INTEGER Delay, QpcFreq, StartQpc;
+  KEVENT TickEvent;
+  PEX_TIMER HiResTimer = NULL;
+  PVOID WaitObjs[2];
   UCHAR Buf[32 + GOODIX_MAX_TOUCH * 32 + 4];
   HID_TOUCH_REPORT Report;
-  USHORT ScanTime = 0;
 
-  Delay.QuadPart = -80000LL; /* 8 ms (~125 Hz) */
+  KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY);
+  StartQpc = KeQueryPerformanceCounter(&QpcFreq);
+  if (QpcFreq.QuadPart <= 0) {
+    QpcFreq.QuadPart = 10000000LL;
+  }
+
+  Delay.QuadPart = -40000LL; /* 4 ms (250 Hz high-resolution poll) */
+  KeInitializeEvent(&TickEvent, SynchronizationEvent, FALSE);
+  HiResTimer = ExAllocateTimer(TouchPollTimerCb, &TickEvent, EX_TIMER_HIGH_RESOLUTION);
+  if (HiResTimer != NULL) {
+    /* Period parameter is in 100ns? No: ExSetTimer takes DueTime in 100ns (negative = relative), Period in ms */
+    ExSetTimer(HiResTimer, -40000LL, 4, NULL);
+  }
+  WaitObjs[0] = &TickEvent;
+  WaitObjs[1] = &Ext->StopEvent;
 
   while (!Ext->Stopping) {
     ULONG HeadLen = Ext->TouchHeadLen ? Ext->TouchHeadLen : 8u;
     ULONG PtLen   = Ext->PointStructLen ? Ext->PointStructLen : 8u;
     ULONG InitLen = HeadLen + 2u * PtLen + 2u;
 
-    KeWaitForSingleObject(&Ext->StopEvent, Executive, KernelMode, FALSE, &Delay);
-    if (Ext->Stopping) break;
+    if (HiResTimer != NULL) {
+      NTSTATUS Ws = KeWaitForMultipleObjects(2, WaitObjs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
+      if (Ws == STATUS_WAIT_1 || Ext->Stopping) break;
+    } else {
+      KeWaitForSingleObject(&Ext->StopEvent, Executive, KernelMode, FALSE, &Delay);
+      if (Ext->Stopping) break;
+    }
 
     Ext->Status.poll_count++;
     if (!GoodixReadLarge(Ext, Ext->Status.touch_data_addr, Buf, InitLen)) {
@@ -557,7 +588,11 @@ static VOID TouchPollThread(PVOID Context) {
     RtlZeroMemory(&Report, sizeof(Report));
     Report.ReportId = REPORT_ID_TOUCH;
     Report.ContactCount = Count;
-    Report.ScanTime = ScanTime++;
+    {
+      LARGE_INTEGER Now = KeQueryPerformanceCounter(NULL);
+      LONGLONG Ticks100us = ((Now.QuadPart - StartQpc.QuadPart) * 10000LL) / QpcFreq.QuadPart;
+      Report.ScanTime = (USHORT)(Ticks100us & 0xFFFFLL);
+    }
 
     for (UCHAR i = 0; i < Count; i++) {
       const UCHAR *Pt = Buf + HeadLen + i * PtLen;
@@ -587,6 +622,10 @@ static VOID TouchPollThread(PVOID Context) {
     }
   }
 
+  if (HiResTimer != NULL) {
+    ExDeleteTimer(HiResTimer, TRUE, TRUE, NULL);
+    HiResTimer = NULL;
+  }
   PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
