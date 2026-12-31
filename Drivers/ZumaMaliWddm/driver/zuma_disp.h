@@ -77,6 +77,15 @@ typedef struct _ZUMA_DISP {
   BOOLEAN                   HaveHwVsyncIrq;
   volatile LONG             HwVsyncIrqCount;
 
+  /* Persistent ACPM DVFS channel 0 state (idle/active dynamic scaling) */
+  PUCHAR                    AcpmSramVa;
+  PUCHAR                    AcpmMboxVa;
+  ULONG                     AcpmCh0Desc;
+  ULONG                     AcpmSeq;
+  volatile LONG             AcpmBoosted;
+  LONGLONG                  AcpmLastActiveQpc;
+  LONG                      AcpmLastFlipSeen;
+
   /* Aperture segment 1 MDL mappings (PASSIVE_LEVEL, protected by SlotLock) */
   FAST_MUTEX                SlotLock;
   ZUMA_DISP_SLOT            Slots[ZUMA_DISP_SLOT_COUNT];
