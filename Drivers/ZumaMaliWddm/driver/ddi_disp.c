@@ -219,8 +219,10 @@ RkgPresentComboNote (_In_opt_ HANDLE hContext, _In_opt_ PRKG_CONTEXT C, _In_ con
 static PZUMA_DISP g_ZumaBltDisp;
 static volatile LONG g_ZumaBltThreadStarted;
 static volatile LONG g_ZumaBltSeq;
-static volatile LONG64 g_ZumaBltVa;
-static ULONG g_ZumaBltPitch;
+static volatile LONG64 g_ZumaBltSrcVa;
+static volatile LONG64 g_ZumaBltDstVa;
+static ULONG g_ZumaBltSrcPitch;
+static ULONG g_ZumaBltDstPitch;
 static ULONG g_ZumaBltWidth;
 static ULONG g_ZumaBltHeight;
 static HANDLE g_ZumaBltProc;
@@ -233,6 +235,7 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
   PUCHAR                RowBuf = NULL;
   ULONG                 BufWidth = 0;
   LONG                  Copies = 0;
+  LONG                  Ticks = 0;
   PCSTR                 Why = NULL;
   UNREFERENCED_PARAMETER(Context);
 
@@ -240,11 +243,14 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
   for (;;) {
     LARGE_INTEGER Interval;
     PZUMA_DISP Disp;
-    ULONG64 Va;
-    ULONG Width, Height, Pitch, RowBytes;
+    ULONG64 SrcVa, DstVa, BaseVa;
+    ULONG Width, Height, SrcPitch, DstPitch, UsePitch, RowBytes;
     HANDLE Proc;
     RKG_PT_QUERY Q;
-    ULONG y;
+    ULONG64 SrcScore = 0, DstScore = 0;
+    ULONG SampleRows[5];
+    ULONG s, y;
+    BOOLEAN UseSrc = TRUE;
 
     Interval.QuadPart = -166667LL; /* 16.67 ms */
     KeDelayExecutionThread(KernelMode, FALSE, &Interval);
@@ -253,12 +259,14 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
     if (Disp == NULL || !Disp->Enabled || Disp->Stopping || Disp->FbVa == NULL) {
       continue;
     }
-    Va = (ULONG64)InterlockedCompareExchange64(&g_ZumaBltVa, 0, 0);
-    Pitch = g_ZumaBltPitch;
+    SrcVa = (ULONG64)InterlockedCompareExchange64(&g_ZumaBltSrcVa, 0, 0);
+    DstVa = (ULONG64)InterlockedCompareExchange64(&g_ZumaBltDstVa, 0, 0);
+    SrcPitch = g_ZumaBltSrcPitch;
+    DstPitch = g_ZumaBltDstPitch;
     Width = g_ZumaBltWidth;
     Height = g_ZumaBltHeight;
     Proc = g_ZumaBltProc;
-    if (Va == 0 || Width == 0 || Height == 0 || Pitch == 0 ||
+    if (SrcVa == 0 || Width == 0 || Height == 0 || SrcPitch == 0 ||
         Width > Disp->Width || Height > Disp->Height) {
       continue;
     }
@@ -287,8 +295,37 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
     }
     W->Ram = Ram;
 
+    Ticks = InterlockedIncrement(&g_ZumaBltSeq);
+    SampleRows[0] = 0;
+    SampleRows[1] = Height / 4;
+    SampleRows[2] = Height / 2;
+    SampleRows[3] = (Height * 3) / 4;
+    SampleRows[4] = Height - 1;
+    for (s = 0; s < 5; s++) {
+      ULONG x;
+      ULONG sy = SampleRows[s];
+      if (RkgDispBltReadVa(W, SrcVa + (ULONG64)sy * SrcPitch, RowBytes, RowBuf, &Why)) {
+        PULONG Px = (PULONG)RowBuf;
+        for (x = 0; x < Width; x++) { if (Px[x] != 0) { SrcScore++; } }
+      }
+      if (DstVa != 0 && DstPitch != 0 &&
+          RkgDispBltReadVa(W, DstVa + (ULONG64)sy * DstPitch, RowBytes, RowBuf, &Why)) {
+        PULONG Px = (PULONG)RowBuf;
+        for (x = 0; x < Width; x++) { if (Px[x] != 0) { DstScore++; } }
+      }
+    }
+    UseSrc = (DstVa == 0 || DstScore <= SrcScore) ? TRUE : FALSE;
+    BaseVa = UseSrc ? SrcVa : DstVa;
+    UsePitch = UseSrc ? SrcPitch : DstPitch;
+    if (Ticks <= 4 || (Ticks % 300) == 0) {
+      GpuLog('I', "zumadisp: blt scan #%ld srcScore=%llu dstScore=%llu", Ticks, SrcScore, DstScore);
+    }
+    if ((UseSrc ? SrcScore : DstScore) == 0) {
+      continue;
+    }
+
     for (y = 0; y < Height; y++) {
-      if (!RkgDispBltReadVa(W, Va + (ULONG64)y * Pitch, RowBytes, RowBuf, &Why)) {
+      if (!RkgDispBltReadVa(W, BaseVa + (ULONG64)y * UsePitch, RowBytes, RowBuf, &Why)) {
         break;
       }
       RtlCopyMemory((PUCHAR)Disp->FbVa + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
@@ -298,8 +335,9 @@ ZumaDispBltCopyThread (_In_ PVOID Context)
       Copies = InterlockedIncrement(&g_ZumaBltSeq);
       if (Copies <= 4 || (Copies % 600) == 0) {
         PULONG Px = (PULONG)RowBuf;
-        GpuLog('I', "zumadisp: blt copy #%ld %ux%u va=0x%llx first=0x%08x",
-               Copies, Width, Height, Va, (Px != NULL) ? Px[0] : 0);
+        GpuLog('I', "zumadisp: blt copy #%ld %ux%u use %s va=0x%llx score=%llu/%llu first=0x%08x",
+               Copies, Width, Height, UseSrc ? "SRC" : "DST", BaseVa, SrcScore, DstScore,
+               (Px != NULL) ? Px[0] : 0);
       }
     }
   }
@@ -438,11 +476,17 @@ ZumaDispPresentBlt (_In_ PGPU_DEVICE Dev, _In_opt_ HANDLE hKmdProcess, _In_ cons
   BaseVa += (ULONG64)SrcTop * UsePitch + (ULONG64)SrcLeft * 4u;
 
   g_ZumaBltDisp = Disp;
-  g_ZumaBltPitch = UsePitch;
+  g_ZumaBltSrcPitch = SrcPitch;
+  g_ZumaBltDstPitch = DstPitch;
   g_ZumaBltWidth = Width;
   g_ZumaBltHeight = Rows;
   g_ZumaBltProc = hKmdProcess;
-  InterlockedExchange64(&g_ZumaBltVa, (LONG64)BaseVa);
+  InterlockedExchange64(&g_ZumaBltSrcVa,
+                        (LONG64)(Probe.SrcVa + (ULONG64)SrcTop * SrcPitch + (ULONG64)SrcLeft * 4u));
+  InterlockedExchange64(&g_ZumaBltDstVa,
+                        (Probe.DstVa != 0)
+                            ? (LONG64)(Probe.DstVa + (ULONG64)SrcTop * DstPitch + (ULONG64)SrcLeft * 4u)
+                            : 0);
   InterlockedIncrement(&g_ZumaBltSeq);
   if (InterlockedCompareExchange(&g_ZumaBltThreadStarted, 1, 0) == 0) {
     HANDLE ThreadHandle = NULL;
