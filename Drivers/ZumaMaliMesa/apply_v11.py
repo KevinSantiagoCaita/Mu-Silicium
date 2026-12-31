@@ -427,6 +427,159 @@ extern const struct d3d12_arch_funcs d3d12_v12_arch_funcs;""",
         "d3d12_build_archs = d3d12_strip_arch_libs ? [10] : [10, 11, 12, 13]",
     )
 
+    # Enable Mesa on-disk shader cache for D3D10/11 as well as D3D9/OpenCL.
+    replace_once(
+        mesa / "src/gallium/targets/d3d10umd/d3d10_panfrost.c",
+        """   if (open_disk_cache)
+      panfrost_screen_open_disk_cache(screen);""",
+        """   (void)open_disk_cache;
+   panfrost_screen_open_disk_cache(screen);""",
+    )
+
+    # Persist compiled Panfrost blend shaders in screen->disk_cache to avoid
+    # synchronous draw-thread recompiles on stacked/translucent UI elements.
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_blend_cso.h",
+        """struct panfrost_bo;
+struct panfrost_batch;""",
+        """struct disk_cache;
+struct panfrost_bo;
+struct panfrost_batch;""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_blend_cso.h",
+        """struct pan_blend_shader_cache {
+   unsigned gpu_id;
+   uint32_t gpu_variant;
+   struct pan_pool *bin_pool;
+   struct hash_table *shaders;
+   simple_mtx_t lock;
+};""",
+        """struct pan_blend_shader_cache {
+   unsigned gpu_id;
+   uint32_t gpu_variant;
+   struct pan_pool *bin_pool;
+   struct disk_cache *disk_cache;
+   struct hash_table *shaders;
+   simple_mtx_t lock;
+};""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_disk_cache.c",
+        """void
+panfrost_disk_cache_init(struct panfrost_screen *screen)
+{
+   screen->disk_cache = panfrost_disk_cache_create(screen);
+}""",
+        """void
+panfrost_disk_cache_init(struct panfrost_screen *screen)
+{
+   screen->disk_cache = panfrost_disk_cache_create(screen);
+   screen->dev.blend_shaders.disk_cache = screen->disk_cache;
+}""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_disk_cache.c",
+        """   if (screen->disk_cache != NULL)
+      return;
+
+   screen->disk_cache = panfrost_disk_cache_create(screen);""",
+        """   if (screen->disk_cache != NULL) {
+      screen->dev.blend_shaders.disk_cache = screen->disk_cache;
+      return;
+   }
+
+   screen->disk_cache = panfrost_disk_cache_create(screen);
+   screen->dev.blend_shaders.disk_cache = screen->disk_cache;""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_blend_cso.c",
+        '#include "pan_context.h"\n',
+        '#include "pan_context.h"\n#include "util/disk_cache.h"\n',
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_blend_cso.c",
+        """   shader = rzalloc(cache->shaders, struct pan_blend_shader);
+   shader->key = key;
+   _mesa_hash_table_insert(cache->shaders, &shader->key, shader);
+
+   nir_shader *nir =""",
+        """   shader = rzalloc(cache->shaders, struct pan_blend_shader);
+   shader->key = key;
+   _mesa_hash_table_insert(cache->shaders, &shader->key, shader);
+
+#if defined(ENABLE_SHADER_CACHE) && PAN_ARCH >= 6
+   cache_key blend_cache_key;
+   bool have_blend_cache_key = false;
+   if (cache->disk_cache) {
+      struct {
+         uint32_t tag;
+         uint32_t arch;
+         uint32_t gpu_id;
+         uint32_t gpu_variant;
+         struct pan_blend_shader_key k;
+      } key_blob;
+      memset(&key_blob, 0, sizeof(key_blob));
+      key_blob.tag = 0x50424c44u; /* 'PBLD' */
+      key_blob.arch = PAN_ARCH;
+      key_blob.gpu_id = cache->gpu_id;
+      key_blob.gpu_variant = cache->gpu_variant;
+      key_blob.k = key;
+      disk_cache_compute_key(cache->disk_cache, &key_blob, sizeof(key_blob),
+                             blend_cache_key);
+      have_blend_cache_key = true;
+
+      size_t cached_size = 0;
+      uint8_t *cached = disk_cache_get(cache->disk_cache, blend_cache_key,
+                                       &cached_size);
+      if (cached) {
+         if (cached_size >= 8) {
+            uint32_t hdr[2];
+            memcpy(hdr, cached, sizeof(hdr));
+            if (hdr[1] > 0 && cached_size == 8 + (size_t)hdr[1]) {
+               struct pan_ptr bin =
+                  pan_pool_alloc_aligned(cache->bin_pool, hdr[1], 64);
+               memcpy(bin.cpu, cached + 8, hdr[1]);
+               shader->work_reg_count = hdr[0];
+               shader->address = bin.gpu;
+               free(cached);
+               return shader;
+            }
+         }
+         free(cached);
+      }
+   }
+#endif
+
+   nir_shader *nir =""",
+    )
+    replace_once(
+        mesa / "src/gallium/drivers/panfrost/pan_blend_cso.c",
+        """   struct pan_ptr bin =
+      pan_pool_alloc_aligned(cache->bin_pool, binary.size, 64);
+   memcpy(bin.cpu, binary.data, binary.size);
+   util_dynarray_fini(&binary);""",
+        """#if defined(ENABLE_SHADER_CACHE) && PAN_ARCH >= 6
+   if (have_blend_cache_key && binary.size > 0 && binary.size <= (1u << 20)) {
+      size_t blob_size = 8 + binary.size;
+      uint8_t *blob = malloc(blob_size);
+      if (blob) {
+         uint32_t hdr[2] = { info.work_reg_count, (uint32_t)binary.size };
+         memcpy(blob, hdr, sizeof(hdr));
+         memcpy(blob + 8, binary.data, binary.size);
+         disk_cache_put(cache->disk_cache, blend_cache_key, blob, blob_size,
+                        NULL);
+         free(blob);
+      }
+   }
+#endif
+
+   struct pan_ptr bin =
+      pan_pool_alloc_aligned(cache->bin_pool, binary.size, 64);
+   memcpy(bin.cpu, binary.data, binary.size);
+   util_dynarray_fini(&binary);""",
+    )
+
 
 if __name__ == "__main__":
     main()
