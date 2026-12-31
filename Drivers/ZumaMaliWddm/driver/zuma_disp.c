@@ -107,40 +107,6 @@ ZumaDispFlipDpc (_In_ PKDPC Dpc, _In_opt_ PVOID DeferredContext, _In_opt_ PVOID 
 }
 
 static VOID
-ZumaDispCopyRowFast (_Out_writes_bytes_(RowBytes) PVOID Dst, _In_reads_bytes_(RowBytes) const VOID *Src, _In_ ULONG RowBytes)
-{
-  const ULONGLONG *S = (const ULONGLONG *)Src;
-  ULONGLONG       *D = (ULONGLONG *)Dst;
-  ULONG            Qwords = RowBytes >> 3;
-
-  while (Qwords >= 8u) {
-    ULONGLONG v0 = S[0];
-    ULONGLONG v1 = S[1];
-    ULONGLONG v2 = S[2];
-    ULONGLONG v3 = S[3];
-    ULONGLONG v4 = S[4];
-    ULONGLONG v5 = S[5];
-    ULONGLONG v6 = S[6];
-    ULONGLONG v7 = S[7];
-    D[0] = v0;
-    D[1] = v1;
-    D[2] = v2;
-    D[3] = v3;
-    D[4] = v4;
-    D[5] = v5;
-    D[6] = v6;
-    D[7] = v7;
-    S += 8;
-    D += 8;
-    Qwords -= 8u;
-  }
-  while (Qwords != 0u) {
-    *D++ = *S++;
-    Qwords--;
-  }
-}
-
-static VOID
 ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
 {
   SIZE_T        FrameBytes;
@@ -201,16 +167,33 @@ ZumaDispCopyFrame (_Inout_ PZUMA_DISP Disp, _In_ ULONG64 OffsetBytes)
     LONG Copies;
     ULONG y;
     ULONG64 CopyUs = 0;
+    static volatile LONG BenchDone = 0;
     T0 = KeQueryPerformanceCounter(NULL);
     DstBase = (PUCHAR)Disp->FbVa;
-    if (SrcPitch == Disp->Pitch && Disp->Pitch == RowBytes) {
-      ZumaDispCopyRowFast(DstBase, SrcBase, RowBytes * Disp->Height);
-    } else if (((RowBytes | SrcPitch | Disp->Pitch) & 7u) == 0u) {
-      for (y = 0; y < Disp->Height; y++) {
-        ZumaDispCopyRowFast(DstBase + (SIZE_T)y * Disp->Pitch,
-                            SrcBase + (SIZE_T)y * SrcPitch,
-                            RowBytes);
+    if (InterlockedCompareExchange(&BenchDone, 1, 0) == 0 && Disp->QpcFreq.QuadPart > 0) {
+      PUCHAR RowBuf = (PUCHAR)ExAllocatePool2(POOL_FLAG_NON_PAGED, RowBytes, ZUMA_DISP_TAG);
+      if (RowBuf != NULL) {
+        LARGE_INTEGER B0, B1, B2;
+        ULONG64 ReadUs, WriteUs;
+        B0 = KeQueryPerformanceCounter(NULL);
+        for (y = 0; y < Disp->Height; y++) {
+          RtlCopyMemory(RowBuf, SrcBase + (SIZE_T)y * SrcPitch, RowBytes);
+        }
+        B1 = KeQueryPerformanceCounter(NULL);
+        for (y = 0; y < Disp->Height; y++) {
+          RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch, RowBuf, RowBytes);
+        }
+        KeMemoryBarrier();
+        B2 = KeQueryPerformanceCounter(NULL);
+        ReadUs = (ULONG64)(((B1.QuadPart - B0.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
+        WriteUs = (ULONG64)(((B2.QuadPart - B1.QuadPart) * 1000000LL) / Disp->QpcFreq.QuadPart);
+        GpuLog('I', "zumadisp: BENCH readSrcToCachedUs=%llu writeCachedToFbUs=%llu (bytes=%u)",
+               ReadUs, WriteUs, RowBytes * Disp->Height);
+        ExFreePoolWithTag(RowBuf, ZUMA_DISP_TAG);
       }
+    }
+    if (SrcPitch == Disp->Pitch && Disp->Pitch == RowBytes) {
+      RtlCopyMemory(DstBase, SrcBase, (SIZE_T)RowBytes * (SIZE_T)Disp->Height);
     } else {
       for (y = 0; y < Disp->Height; y++) {
         RtlCopyMemory(DstBase + (SIZE_T)y * Disp->Pitch,
