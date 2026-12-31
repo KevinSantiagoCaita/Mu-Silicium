@@ -52,7 +52,7 @@
 #define UFS_SLOT_COUNT            1U
 #define UFS_MAX_LUNS              8U
 #define UFS_MAX_PRDT_ENTRIES      128U
-#define UFS_MAX_TRANSFER_BYTES    (512U * 1024U)
+#define UFS_MAX_TRANSFER_BYTES    (8U * 1024U)
 #define UFS_PRDT_MAX_CHUNK        (256U * 1024U)
 
 #define UPIU_TX_COMMAND           0x01U
