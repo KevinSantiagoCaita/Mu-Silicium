@@ -1,0 +1,22 @@
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = ZumaPlatformUfsLib
+  FILE_GUID                      = 9D2C4E10-7A3B-4F81-9E52-3C1A7B8D4E60
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = PlatformUfsLib
+
+[Sources]
+  BoardInit.c
+  UfsCalZuma.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  SamsungPkg/SamsungPkg.dec
+  ZumaPkg/ZumaPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  IoLib
+  TimerLib

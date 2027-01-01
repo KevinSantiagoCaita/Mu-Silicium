@@ -74,6 +74,12 @@
   #
   PlatformPeiLib|ZumaPkg/Library/PlatformPeiLib/PlatformPeiLib.inf
 
+  #
+  # Read-only Zuma UFS bring-up (uses verbatim Google zuma/ufs-cal.h tables)
+  #
+  PlatformUfsLib|ZumaPkg/Library/PlatformUfsLib/PlatformUfsLib.inf
+  UfsCalAdapterLib|SamsungPkg/Library/UfsCalAdapterLib/UfsCalAdapterLib.inf
+
 !if $(UNIXNU_PAYLOAD) == 1
   #
   # UniXNU Libraries
@@ -82,6 +88,11 @@
 !endif
 
 [Components]
+  SamsungPkg/Drivers/UfsDxe/UfsDxe.inf {
+    <BuildOptions>
+      *_*_*_CC_FLAGS = -DZUMA_UFS_STD_UTRD
+  }
+
 !if $(UNIXNU_PAYLOAD) == 1
   #
   # UniXNU: payload volume block device, boot menu, boot option registration,

@@ -324,8 +324,13 @@ UfsUtpInit (
 
   Ufs->UtrdAddr->cmd_desc_addr_l = (UINT32)(UINTN)Ufs->CmdDescAddr;
   Ufs->UtrdAddr->cmd_desc_addr_h = (UINT32)((UINTN)Ufs->CmdDescAddr >> 32);
+#ifdef ZUMA_UFS_STD_UTRD
+  Ufs->UtrdAddr->rsp_upiu_off = (UINT16)(OFFSET_OF(struct UfsCmdDesc, ResponseUpiu) / 4);
+  Ufs->UtrdAddr->rsp_upiu_len = (UINT16)(ALIGNED_UPIU_SIZE / 4);
+#else
   Ufs->UtrdAddr->rsp_upiu_off = OFFSET_OF(struct UfsCmdDesc, ResponseUpiu);
   Ufs->UtrdAddr->rsp_upiu_len = ALIGNED_UPIU_SIZE;
+#endif
 }
 
 STATIC
@@ -432,8 +437,13 @@ UfsWriteUtrd (
     utrd->dw[0] = UfsCmdGetDir (Ufs->ScsiCmd) | UTP_SCSI_COMMAND | UTP_REQ_DESC_INT_CMD;
     utrd->dw[2] = OCS_INVALID_COMMAND_STATUS;
     if (Length) {
+#ifdef ZUMA_UFS_STD_UTRD
+      utrd->prdt_len = (UINT16)SgSegs;
+      utrd->prdt_off = (UINT16)((ALIGNED_UPIU_SIZE * 2) / 4);
+#else
       utrd->prdt_len = (UINT16)(SgSegs * sizeof (struct UfsPrdt));
       utrd->prdt_off = ALIGNED_UPIU_SIZE * 2;
+#endif
     } else {
       utrd->prdt_len = 0;
       utrd->prdt_off = 0;
@@ -845,8 +855,13 @@ UfsPreSetup (
 
   Ufs->UtrdAddr->cmd_desc_addr_l = (UINT32)(UINTN)Ufs->CmdDescAddr;
   Ufs->UtrdAddr->cmd_desc_addr_h = (UINT32)((UINTN)Ufs->CmdDescAddr >> 32);
+#ifdef ZUMA_UFS_STD_UTRD
+  Ufs->UtrdAddr->rsp_upiu_off = (UINT16)(OFFSET_OF (struct UfsCmdDesc, ResponseUpiu) / 4);
+  Ufs->UtrdAddr->rsp_upiu_len = (UINT16)(ALIGNED_UPIU_SIZE / 4);
+#else
   Ufs->UtrdAddr->rsp_upiu_off = OFFSET_OF (struct UfsCmdDesc, ResponseUpiu);
   Ufs->UtrdAddr->rsp_upiu_len = ALIGNED_UPIU_SIZE;
+#endif
 
   MmioWrite32((UINTN)(Ufs->IoAddr + REG_UTP_TASK_REQ_LIST_BASE_L), (UINT32)(UINTN)Ufs->UtmrdAddr);
   MmioWrite32((UINTN)(Ufs->IoAddr + REG_UTP_TASK_REQ_LIST_BASE_H), (UINT32)((UINTN)Ufs->UtmrdAddr >> 32));
@@ -1354,6 +1369,9 @@ UfsWriteBlocks (
   IN UINTN                  BufferSize,
   IN VOID                  *Buffer)
 {
+#ifdef ZUMA_UFS_STD_UTRD
+  return EFI_WRITE_PROTECTED;
+#else
   UFS_LUN_DEV *Dev = UFS_LUN_FROM_BLOCKIO(This);
 
   if (!Buffer)                       return EFI_INVALID_PARAMETER;
@@ -1370,6 +1388,7 @@ UfsWriteBlocks (
     Dev->Media.BlockSize,
     Buffer
   );
+#endif
 }
 
 STATIC EFI_STATUS EFIAPI
@@ -1611,7 +1630,11 @@ InitUfsDriver (
     Dev->Media.RemovableMedia = FALSE;
     Dev->Media.MediaPresent = TRUE;
     Dev->Media.LogicalPartition = FALSE;
+#ifdef ZUMA_UFS_STD_UTRD
+    Dev->Media.ReadOnly = TRUE;
+#else
     Dev->Media.ReadOnly = FALSE;
+#endif
     Dev->Media.WriteCaching = FALSE;
     Dev->Media.BlockSize = BlkSize;
     Dev->Media.IoAlign = 0;
