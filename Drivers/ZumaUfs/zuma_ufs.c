@@ -742,11 +742,14 @@ UfsHwFindAdapter(
 
         UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
         UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsRegSetDword(L"RsrBefore", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
         while ((UfsRead32(Ext, UFSHCI_REG_UTRLRSR) & 1U) != 0U && W < 10000U) {
             StorPortStallExecution(1);
             W++;
         }
+        UfsRegSetDword(L"RsrAfterStop", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+        UfsRegSetDword(L"RsrStopLoops", W);
         UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
         UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
         KeMemoryBarrier();
@@ -895,6 +898,76 @@ UfsHwFindAdapter(
                        (ULONG)B[8] | ((ULONG)B[9] << 8) | ((ULONG)B[10] << 16) | ((ULONG)B[11] << 24));
         UfsRegSetDword(L"ProbeVend1",
                        (ULONG)B[12] | ((ULONG)B[13] << 8) | ((ULONG)B[14] << 16) | ((ULONG)B[15] << 24));
+        UfsRegSetDword(L"UtrlDw0", Utrd->Dw0);
+        UfsRegSetDword(L"UtrlDw2", Utrd->Dw2);
+        UfsRegSetDword(L"UtrlUcba", Utrd->Ucba);
+        UfsRegSetDword(L"UtrlUcbau", Utrd->Ucbau);
+        UfsRegSetDword(L"UtrlDw6", ((ULONG)Utrd->RespLength) | ((ULONG)Utrd->RespOffset << 16));
+        UfsRegSetDword(L"UtrlDw7", ((ULONG)Utrd->PrdtLength) | ((ULONG)Utrd->PrdtOffset << 16));
+        UfsRegSetDword(L"UcdCmdW0", *(PULONG)&Ucd->Cmd);
+
+        /* C) Host controller soft reset (HCE 1->0->1), then clean UTRL restart + TUR */
+        {
+            ULONG SaveHce = UfsRead32(Ext, UFSHCI_REG_HCE);
+            ULONG Wait = 0;
+            ULONG RstIs = 0;
+
+            UfsWrite32(Ext, UFSHCI_REG_HCE, SaveHce & ~UFSHCI_HCE_ENABLE);
+            StorPortStallExecution(100);
+            UfsWrite32(Ext, UFSHCI_REG_HCE, SaveHce | UFSHCI_HCE_ENABLE);
+            while (Wait < 100000U) {
+                ULONG HcsNow = UfsRead32(Ext, UFSHCI_REG_HCS);
+                if ((HcsNow & UFSHCI_HCS_UTRLRDY) != 0U && (HcsNow & UFSHCI_HCS_DP) != 0U) {
+                    break;
+                }
+                StorPortStallExecution(10);
+                Wait += 10;
+            }
+            UfsRegSetDword(L"RstHce", UfsRead32(Ext, UFSHCI_REG_HCE));
+            UfsRegSetDword(L"RstHcs", UfsRead32(Ext, UFSHCI_REG_HCS));
+            UfsRegSetDword(L"RstWait", Wait);
+
+            UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+            UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+            UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
+            Wait = 0;
+            while ((UfsRead32(Ext, UFSHCI_REG_UTRLRSR) & 1U) != 0U && Wait < 10000U) {
+                StorPortStallExecution(1);
+                Wait++;
+            }
+            UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
+            UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
+            KeMemoryBarrier();
+            UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+            KeMemoryBarrier();
+
+            UfsZeroUncached(Ucd, sizeof(*Ucd));
+            UfsZeroUncached(Utrd, sizeof(*Utrd));
+            Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+            Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
+            Ucd->Cmd.Lun = 0;
+            Ucd->Cmd.TaskTag = 3;
+            Utrd->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_NONE;
+            Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
+            Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+            Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+            Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
+            Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
+            Utrd->PrdtLength = 0;
+            Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+            KeMemoryBarrier();
+            UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE) | 1U);
+            KeMemoryBarrier();
+            UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+            UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
+            UfsWaitSlotComplete(Ext, &RstIs);
+            KeMemoryBarrier();
+            UfsRegSetDword(L"RstIs", RstIs);
+            UfsRegSetDword(L"RstDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+            UfsRegSetDword(L"RstOcs", Utrd->Dw2);
+            UfsRegSetDword(L"RstResp",
+                           (ULONG)Ucd->Resp.Response | ((ULONG)Ucd->Resp.Status << 8));
+        }
     }
 
     return SP_RETURN_FOUND;
