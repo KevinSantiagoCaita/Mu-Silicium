@@ -740,7 +740,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 31U);
+    UfsRegSetDword(L"DrvVer", 32U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -877,6 +877,48 @@ UfsHwFindAdapter(
             }
             UfsRegSetDword(L"IacrAfter", UfsRead32(Ext, 0x4CU));
             UfsRegSetDword(L"Vs116CAfter", UfsRead32(Ext, 0x116CU));
+        }
+
+        /* C0) NOP OUT UPIU with command_type=1 (Linux) and command_type=0 (UfsDxe). */
+        {
+            ULONG Variant;
+            for (Variant = 0; Variant < 2U; Variant++) {
+                ULONG NopIs = 0;
+                UfsZeroUncached(Ucd, sizeof(*Ucd));
+                UfsZeroUncached(Utrd, sizeof(*Utrd));
+                Ucd->Cmd.TransactionType = 0x00U; /* UPIU_TRANSACTION_NOP_OUT */
+                Ucd->Cmd.TaskTag = (UCHAR)(4U + Variant);
+                Utrd->Dw0 = (Variant == 0U) ? 0x11000000U : 0x01000000U;
+                Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
+                Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+                Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+                Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+                Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
+                Utrd->PrdtLength = 0;
+                Utrd->PrdtOffset = 0;
+                KeMemoryBarrier();
+                UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
+                KeMemoryBarrier();
+                UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+                UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
+                UfsWaitSlotComplete(Ext, &NopIs);
+                KeMemoryBarrier();
+                if (Variant == 0U) {
+                    UfsRegSetDword(L"Nop1Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+                    UfsRegSetDword(L"Nop1Is", NopIs);
+                    UfsRegSetDword(L"Nop1Ocs", Utrd->Dw2);
+                    UfsRegSetDword(L"Nop1Resp", (ULONG)Ucd->Resp.TransactionType | ((ULONG)Ucd->Resp.Response << 8));
+                } else {
+                    UfsRegSetDword(L"Nop0Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+                    UfsRegSetDword(L"Nop0Is", NopIs);
+                    UfsRegSetDword(L"Nop0Ocs", Utrd->Dw2);
+                    UfsRegSetDword(L"Nop0Resp", (ULONG)Ucd->Resp.TransactionType | ((ULONG)Ucd->Resp.Response << 8));
+                }
+                if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) != 0U) {
+                    UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, 1U);
+                    StorPortStallExecution(100);
+                }
+            }
         }
 
         /* A0) Zero-data TUR with ABL's exact NEXUS bit 0 = 0 (0xFFFFFFFE) */
