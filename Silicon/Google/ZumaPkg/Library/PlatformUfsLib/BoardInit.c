@@ -27,6 +27,26 @@
 STATIC UINT32 mZumaDummyDevPwr = 0U;
 STATIC UINT32 mZumaDummyPhyIso = 1U;
 
+STATIC
+VOID
+UfsDbgBar (
+  IN UINT32  Slot,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+  UINT32           Y0  = Slot * 24U;
+  UINT32           Y;
+  UINT32           X;
+
+  for (Y = Y0; Y < Y0 + 18U && Y < 2400U; Y++) {
+    for (X = 0; X < 1080U; X++) {
+      Fb[Y * 1080U + X] = Color;
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+
 EFI_STATUS
 UfsBoardInit (
   struct UfsHost  *Ufs
@@ -39,6 +59,7 @@ UfsBoardInit (
     return EFI_INVALID_PARAMETER;
   }
 
+  UfsDbgBar (1, 0xFFFF8000U); /* ORANGE: UfsBoardInit entered */
   Comp = MmioRead32 ((UINTN)(ZUMA_UFS_UNIPRO_BASE + ZUMA_UNIPRO_MCLK_PRD));
   if ((Comp >= 50U) && (Comp <= 1000U)) {
     MclkRate = (UINT32)(ZUMA_MCLK_NUMERATOR / Comp);
@@ -60,6 +81,7 @@ UfsBoardInit (
 
   ZumaLogMark (0x70, Comp);
   ZumaLogMark (0x71, MclkRate);
+  UfsDbgBar (2, 0xFFFFFF00U); /* YELLOW: UNIPRO+0x44 read OK */
   DEBUG ((DEBUG_INFO, "UFS: Zuma board init Comp=%u Mclk=%u Hz\n", Comp, MclkRate));
   return EFI_SUCCESS;
 }

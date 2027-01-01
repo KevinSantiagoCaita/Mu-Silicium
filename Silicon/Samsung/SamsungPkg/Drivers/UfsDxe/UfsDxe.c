@@ -803,6 +803,30 @@ UfsPostGearChange (struct UfsHost *Ufs)
   return EFI_SUCCESS;
 }
 
+#ifdef ZUMA_UFS_STD_UTRD
+STATIC
+VOID
+UfsDxeBar (
+  IN UINT32  Slot,
+  IN UINT32  Color
+  )
+{
+  volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)0xFAC00000U;
+  UINT32           Y0  = Slot * 24U;
+  UINT32           Y;
+  UINT32           X;
+
+  for (Y = Y0; Y < Y0 + 18U && Y < 2400U; Y++) {
+    for (X = 0; X < 1080U; X++) {
+      Fb[Y * 1080U + X] = Color;
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+}
+#else
+#define UfsDxeBar(Slot, Color) do {} while (0)
+#endif
+
 STATIC
 EFI_STATUS
 UfsPreSetup (
@@ -821,6 +845,7 @@ UfsPreSetup (
   }
 
   /* VS_SW_RST */
+  UfsDxeBar (3, 0xFF00FF00U); /* GREEN: before VS_SW_RST */
   if((MmioRead32((UINTN)(Ufs->VsAddr + VS_FORCE_HCS)) >> 4) & 0xF)
     MmioWrite32((UINTN)(Ufs->VsAddr + VS_FORCE_HCS), 0);
 
@@ -842,6 +867,7 @@ UfsPreSetup (
   MmioWrite32((UINTN)(Ufs->IoAddr + REG_CONTROLLER_ENABLE), 1);
   while(!(MmioRead32((UINTN)(Ufs->IoAddr + REG_CONTROLLER_ENABLE)) & 1))
     MicroSecondDelay(1);
+  UfsDxeBar (4, 0xFF00FFFFU); /* CYAN: VS_SW_RST + HCE OK */
 
   /* ctrl refclkout */
   MmioWrite32((UINTN)(Ufs->VsAddr + VS_CLKSTOP_CTRL), MmioRead32((UINTN)(Ufs->VsAddr + VS_CLKSTOP_CTRL)) & ~(1 << 4));
@@ -958,6 +984,7 @@ UfsInitInterface (
     return EFI_DEVICE_ERROR;
   }
 
+  UfsDxeBar (5, 0xFF0080FFU); /* BLUE: DME_GET(lanes) OK */
   DEBUG((EFI_D_INFO, "UFS get lane count pass\n"));
   DEBUG((EFI_D_INFO, "UFS lane count: %d\n", LaneCmd.Arg3));
 
@@ -970,6 +997,7 @@ UfsInitInterface (
     return Status;
   }
 
+  UfsDxeBar (6, 0xFFFF00FFU); /* MAGENTA: UfsCalPreLink OK */
   DEBUG((EFI_D_INFO, "UFS pre-link pass\n"));
 
   Ufs->UicCmd = &LinkCmd;
@@ -979,6 +1007,7 @@ UfsInitInterface (
     return EFI_DEVICE_ERROR;
   }
 
+  UfsDxeBar (7, 0xFFFFFFFFU); /* WHITE: DME_LINK_STARTUP OK */
   DEBUG ((EFI_D_INFO, "UFS link is up\n"));
 
   Status = UfsUpdateMaxGear(Ufs);
@@ -1562,6 +1591,7 @@ InitUfsDriver (
   EFI_STATUS Status;
   struct UfsHost *Ufs = UfsAllocHost();
 
+  UfsDxeBar (0, 0xFFFF0000U); /* RED: InitUfsDriver entered */
   Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL, (VOID *)&mChipInfoProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Failed to Locate Chip Info Protocol! Status = %r\n", Status));
