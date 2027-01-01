@@ -753,7 +753,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 36U);
+    UfsRegSetDword(L"DrvVer", 37U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -835,6 +835,10 @@ UfsHwFindAdapter(
         UfsRegSetDword(L"Vs118CAfter", UfsRead32(Ext, 0x118CU));
         UfsRegSetDword(L"UtmrBa", UfsRead32(Ext, UFSHCI_REG_UTMRLBA));
         UfsRegSetDword(L"UtmrRsr", UfsRead32(Ext, UFSHCI_REG_UTMRLRSR));
+        UfsRegSetDword(L"RsrAfterStart", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+        UfsRegSetDword(L"HceAfterStart", UfsRead32(Ext, UFSHCI_REG_HCE));
+        UfsRegSetDword(L"HcsAfterStart", UfsRead32(Ext, UFSHCI_REG_HCS));
+        UfsRegSetDword(L"BaAfterStart", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
 
         UfsRegSetDword(L"RbUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
         UfsRegSetDword(L"RbUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
@@ -904,6 +908,10 @@ UfsHwFindAdapter(
             UfsRegSetDword(L"Vs116CAfter", UfsRead32(Ext, 0x116CU));
         }
 
+        UfsRegSetDword(L"RsrBeforeNop", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
+        UfsRegSetDword(L"HceBeforeNop", UfsRead32(Ext, UFSHCI_REG_HCE));
+        UfsRegSetDword(L"HcsBeforeNop", UfsRead32(Ext, UFSHCI_REG_HCS));
+        UfsRegSetDword(L"BaBeforeNop", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
         /* C0) NOP OUT UPIU with command_type=1 (Linux) and command_type=0 (UfsDxe). */
         {
             ULONG Variant;
