@@ -732,7 +732,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 27U);
+    UfsRegSetDword(L"DrvVer", 28U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -771,6 +771,23 @@ UfsHwFindAdapter(
 
         UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
         UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+
+        /* gs101/zuma per-link clock ungating + vendor CPORT regs (UfsDxe reference). */
+        UfsRegSetDword(L"ClkStopBefore", UfsRead32(Ext, 0x11B0U));
+        UfsRegSetDword(L"HciMiscBefore", UfsRead32(Ext, 0x11B4U));
+        UfsRegSetDword(L"Vs1210Before", UfsRead32(Ext, 0x1210U));
+        UfsRegSetDword(L"Vs1214Before", UfsRead32(Ext, 0x1214U));
+        UfsWrite32(Ext, 0x11B0U, UfsRead32(Ext, 0x11B0U) & ~0x1FU);
+        UfsWrite32(Ext, 0x11B4U, UfsRead32(Ext, 0x11B4U) & ~0xF0U);
+        UfsWrite32(Ext, 0x1210U, 1U);
+        UfsWrite32(Ext, 0x1214U, 0x22U);
+        KeMemoryBarrier();
+        StorPortStallExecution(100);
+        UfsRegSetDword(L"ClkStopAfter", UfsRead32(Ext, 0x11B0U));
+        UfsRegSetDword(L"HciMiscAfter", UfsRead32(Ext, 0x11B4U));
+        UfsRegSetDword(L"Vs1210After", UfsRead32(Ext, 0x1210U));
+        UfsRegSetDword(L"Vs1214After", UfsRead32(Ext, 0x1214U));
+
         UfsRegSetDword(L"RsrBefore", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
         while ((UfsRead32(Ext, UFSHCI_REG_UTRLRSR) & 1U) != 0U && W < 10000U) {
