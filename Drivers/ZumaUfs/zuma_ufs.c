@@ -740,7 +740,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 33U);
+    UfsRegSetDword(L"DrvVer", 34U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -1052,6 +1052,46 @@ UfsHwFindAdapter(
         UfsRegSetDword(L"UtrlDw6", ((ULONG)Utrd->RespLength) | ((ULONG)Utrd->RespOffset << 16));
         UfsRegSetDword(L"UtrlDw7", ((ULONG)Utrd->PrdtLength) | ((ULONG)Utrd->PrdtOffset << 16));
         UfsRegSetDword(L"UcdCmdW0", *(PULONG)&Ucd->Cmd);
+
+        /* D) Slot 1 (UTRL[1], doorbell bit 1) TUR: Linux reserves slot 0 for devman. */
+        {
+            UFSHCI_UTRD *Utrd1 = (UFSHCI_UTRD *)((PUCHAR)Ext->Utrl + sizeof(UFSHCI_UTRD));
+            ULONG S1Is = 0, S1Wait = 0;
+            UfsZeroUncached(Ucd, sizeof(*Ucd));
+            UfsZeroUncached(Utrd1, sizeof(*Utrd1));
+            Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+            Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
+            Ucd->Cmd.Lun = 0;
+            Ucd->Cmd.TaskTag = 1;
+            Utrd1->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_NONE;
+            Utrd1->Dw2 = UFS_OCS_INVALID_VALUE;
+            Utrd1->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+            Utrd1->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+            Utrd1->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+            Utrd1->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
+            Utrd1->PrdtLength = 0;
+            Utrd1->PrdtOffset = 0;
+            KeMemoryBarrier();
+            UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
+            KeMemoryBarrier();
+            UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+            UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 2U);
+            while (S1Wait < 50000U) {
+                if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 2U) == 0U) { break; }
+                StorPortStallExecution(10);
+                S1Wait += 10;
+            }
+            S1Is = UfsRead32(Ext, UFSHCI_REG_IS);
+            KeMemoryBarrier();
+            UfsRegSetDword(L"Slot1Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+            UfsRegSetDword(L"Slot1Is", S1Is);
+            UfsRegSetDword(L"Slot1Ocs", Utrd1->Dw2);
+            UfsRegSetDword(L"Slot1Resp", (ULONG)Ucd->Resp.TransactionType | ((ULONG)Ucd->Resp.Response << 8) | ((ULONG)Ucd->Resp.Status << 16));
+            if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 2U) != 0U) {
+                UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, 2U);
+                StorPortStallExecution(100);
+            }
+        }
 
         /* C) Host controller soft reset (HCE 1->0->1), then clean UTRL restart + TUR */
         {
