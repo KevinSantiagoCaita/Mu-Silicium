@@ -17,6 +17,9 @@
 
 #include <ntddk.h>
 #include <storport.h>
+#if defined(_M_ARM64)
+#include <arm64intr.h>
+#endif
 
 /* ---- Tensor G3 (zuma) UFS physical map ---- */
 #define ZUMA_UFS_HCI_PHYS         0x13200000ULL
@@ -293,6 +296,16 @@ UfsWrite32(_In_ PZUMA_UFS_EXT Ext, _In_ ULONG Offset, _In_ ULONG Value)
     StorPortWriteRegisterUlong(Ext, (PULONG)(Ext->HciBase + Offset), Value);
 }
 
+static __forceinline VOID
+UfsDmaBarrier(VOID)
+{
+#if defined(_M_ARM64)
+    __dsb(_ARM64_BARRIER_SY);
+#else
+    UfsDmaBarrier();
+#endif
+}
+
 static BOOLEAN
 UfsUicCommand(
     _In_  PZUMA_UFS_EXT Ext,
@@ -308,7 +321,7 @@ UfsUicCommand(
     UfsWrite32(Ext, 0x94U, Arg1);
     UfsWrite32(Ext, 0x98U, Arg2);
     UfsWrite32(Ext, 0x9CU, Arg3);
-    KeMemoryBarrier();
+    UfsDmaBarrier();
     UfsWrite32(Ext, 0x90U, Opcode);
     while (((UfsRead32(Ext, UFSHCI_REG_IS) & (1U << 10)) == 0U) && W < 50000U) {
         StorPortStallExecution(1);
@@ -504,13 +517,13 @@ UfsExecuteReadOnlyCommand(
     Utrd->PrdtOffset = (PrdtCount != 0U) ? (USHORT)FIELD_OFFSET(UFS_UCD, Prdt) : 0U; /* bytes */
 
     /* Ensure descriptor & UPIU writes are visible to the UFS DMA engine before ringing doorbell */
-    KeMemoryBarrier();
+    UfsDmaBarrier();
 
     /* Samsung Exynos/Tensor requires UTRL_NEXUS_TYPE (vs_hci + 0x40) bit set for slot 0 */
     {
         ULONG Nexus = UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE);
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
     }
 
     UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
@@ -531,7 +544,7 @@ UfsExecuteReadOnlyCommand(
         return FALSE;
     }
 
-    KeMemoryBarrier();
+    UfsDmaBarrier();
     Ext->LastIs = Is;
     Ext->LastDbr = UfsRead32(Ext, UFSHCI_REG_UTRLDBR);
     Ocs = Utrd->Dw2 & 0xFFU;
@@ -740,7 +753,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 34U);
+    UfsRegSetDword(L"DrvVer", 35U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -789,7 +802,7 @@ UfsHwFindAdapter(
         UfsWrite32(Ext, 0x11B4U, UfsRead32(Ext, 0x11B4U) & ~0xF0U);
         UfsWrite32(Ext, 0x1210U, 1U);
         UfsWrite32(Ext, 0x1214U, 0x22U);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         StorPortStallExecution(100);
         UfsRegSetDword(L"ClkStopAfter", UfsRead32(Ext, 0x11B0U));
         UfsRegSetDword(L"HciMiscAfter", UfsRead32(Ext, 0x11B4U));
@@ -813,10 +826,10 @@ UfsHwFindAdapter(
         /* gs101 HCI_V2P1_CTRL: IA_TICK_SEL (bit16) */
         UfsRegSetDword(L"Vs118CBefore", UfsRead32(Ext, 0x118CU));
         UfsWrite32(Ext, 0x118CU, UfsRead32(Ext, 0x118CU) | (1U << 16));
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
         UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsRegSetDword(L"Vs118CAfter", UfsRead32(Ext, 0x118CU));
         UfsRegSetDword(L"UtmrBa", UfsRead32(Ext, UFSHCI_REG_UTMRLBA));
         UfsRegSetDword(L"UtmrRsr", UfsRead32(Ext, UFSHCI_REG_UTMRLRSR));
@@ -837,7 +850,7 @@ UfsHwFindAdapter(
             UfsWrite32(Ext, 0x94U, 0x15710000U); /* UICCMDARG1 = PA_PWRMODE */
             UfsWrite32(Ext, 0x98U, 0U);          /* UICCMDARG2 */
             UfsWrite32(Ext, 0x9CU, 0U);          /* UICCMDARG3 */
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsWrite32(Ext, 0x90U, 0x01U);       /* DME_GET */
             while (((UfsRead32(Ext, UFSHCI_REG_IS) & (1U << 10)) == 0U) && Uw < 50000U) {
                 StorPortStallExecution(1);
@@ -862,7 +875,7 @@ UfsHwFindAdapter(
             UfsWrite32(Ext, 0x116CU, 0x98000003U);
             UfsRegSetDword(L"Vs1200Before", UfsRead32(Ext, 0x1200U));
             UfsWrite32(Ext, 0x1200U, UfsRead32(Ext, 0x1200U) & ~1U);
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             {
                 static const ULONG Attrs[8] = {
                     0x4020U, 0x3000U, 0x3001U, 0x4021U, 0x4022U, 0x4025U, 0x4023U, 0x4020U
@@ -906,13 +919,13 @@ UfsHwFindAdapter(
                 Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
                 Utrd->PrdtLength = 0;
                 Utrd->PrdtOffset = 0;
-                KeMemoryBarrier();
+                UfsDmaBarrier();
                 UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
-                KeMemoryBarrier();
+                UfsDmaBarrier();
                 UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
                 UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
                 UfsWaitSlotComplete(Ext, &NopIs);
-                KeMemoryBarrier();
+                UfsDmaBarrier();
                 if (Variant == 0U) {
                     UfsRegSetDword(L"Nop1Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
                     UfsRegSetDword(L"Nop1Is", NopIs);
@@ -946,9 +959,9 @@ UfsHwFindAdapter(
         Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = 0;
         Utrd->PrdtOffset = 0;
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus & ~1U);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
         UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
         {
@@ -959,7 +972,7 @@ UfsHwFindAdapter(
                 Elapsed += 10;
             }
         }
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsRegSetDword(L"Tur0Is", UfsRead32(Ext, UFSHCI_REG_IS));
         UfsRegSetDword(L"Tur0Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
         UfsRegSetDword(L"Tur0Ocs", Utrd->Dw2);
@@ -985,13 +998,13 @@ UfsHwFindAdapter(
         Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = 0;
         Utrd->PrdtOffset = 0;
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
         UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
         UfsWaitSlotComplete(Ext, &TurIs);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsRegSetDword(L"TurIs", TurIs);
         UfsRegSetDword(L"TurDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
         UfsRegSetDword(L"TurOcs", Utrd->Dw2);
@@ -1023,16 +1036,16 @@ UfsHwFindAdapter(
         Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = (USHORT)sizeof(UFSHCI_PRDT_ENTRY);
         Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
 
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsRegSetDword(L"ProbeNexus", UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE));
         UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
         UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
 
         UfsWaitSlotComplete(Ext, &ProbeIs);
-        KeMemoryBarrier();
+        UfsDmaBarrier();
         UfsRegSetDword(L"ProbeHcs", UfsRead32(Ext, UFSHCI_REG_HCS));
         UfsRegSetDword(L"ProbeIs", ProbeIs);
         UfsRegSetDword(L"ProbeDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
@@ -1071,9 +1084,9 @@ UfsHwFindAdapter(
             Utrd1->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
             Utrd1->PrdtLength = 0;
             Utrd1->PrdtOffset = 0;
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
             UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 2U);
             while (S1Wait < 50000U) {
@@ -1082,7 +1095,7 @@ UfsHwFindAdapter(
                 S1Wait += 10;
             }
             S1Is = UfsRead32(Ext, UFSHCI_REG_IS);
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsRegSetDword(L"Slot1Dbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
             UfsRegSetDword(L"Slot1Is", S1Is);
             UfsRegSetDword(L"Slot1Ocs", Utrd1->Dw2);
@@ -1124,10 +1137,10 @@ UfsHwFindAdapter(
             }
             UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
             UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
             UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
-            KeMemoryBarrier();
+            UfsDmaBarrier();
 
             UfsZeroUncached(Ucd, sizeof(*Ucd));
             UfsZeroUncached(Utrd, sizeof(*Utrd));
@@ -1143,13 +1156,13 @@ UfsHwFindAdapter(
             Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
             Utrd->PrdtLength = 0;
             Utrd->PrdtOffset = 0;
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE) | 1U);
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
             UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 1U);
             UfsWaitSlotComplete(Ext, &RstIs);
-            KeMemoryBarrier();
+            UfsDmaBarrier();
             UfsRegSetDword(L"RstIs", RstIs);
             UfsRegSetDword(L"RstDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
             UfsRegSetDword(L"RstOcs", Utrd->Dw2);
@@ -1189,7 +1202,7 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     }
     UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
     UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->DmaPa.QuadPart >> 32));
-    KeMemoryBarrier();
+    UfsDmaBarrier();
     UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
     UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
 
