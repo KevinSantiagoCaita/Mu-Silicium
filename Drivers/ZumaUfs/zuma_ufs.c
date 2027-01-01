@@ -753,7 +753,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 35U);
+    UfsRegSetDword(L"DrvVer", 36U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -790,8 +790,10 @@ UfsHwFindAdapter(
         UFS_UCD *Ucd = Ext->Ucd;
         PUCHAR B = (PUCHAR)Ext->BounceVa;
 
-        UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+        UfsRegSetDword(L"IeBefore", UfsRead32(Ext, UFSHCI_REG_IE));
+        UfsWrite32(Ext, UFSHCI_REG_IE, 0x71EF5U);
         UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+        UfsRegSetDword(L"IeAfter", UfsRead32(Ext, UFSHCI_REG_IE));
 
         /* gs101/zuma per-link clock ungating + vendor CPORT regs (UfsDxe reference). */
         UfsRegSetDword(L"ClkStopBefore", UfsRead32(Ext, 0x11B0U));
@@ -1127,7 +1129,7 @@ UfsHwFindAdapter(
             UfsRegSetDword(L"RstHcs", UfsRead32(Ext, UFSHCI_REG_HCS));
             UfsRegSetDword(L"RstWait", Wait);
 
-            UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+            UfsWrite32(Ext, UFSHCI_REG_IE, 0x71EF5U);
             UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
             UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 0U);
             Wait = 0;
@@ -1188,7 +1190,7 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     Ext->DmaPaHi     = (ULONG)(Ext->DmaPa.QuadPart >> 32);
 
     /* Keep polling-only for v1: mask UFS interrupts and clear stale status bits. */
-    UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+    UfsWrite32(Ext, UFSHCI_REG_IE, 0x71EF5U);
     UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
 
     /* Point UTRL to our DMA buffer without resetting the controller or link. */
