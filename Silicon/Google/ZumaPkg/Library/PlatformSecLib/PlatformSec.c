@@ -72,6 +72,11 @@ PlatformInitialize (
   ZumaRamoopsReset ();
   ZumaRamoopsWrite ((CONST UINT8 *)"=== Zuma UEFI (shiba) boot ===\n", 31);
   ZumaLogMark (0x01, 0xCAFEBABE);
+  {
+    volatile UINT32 *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+    UINTN i;
+    for (i = 0; i < (ZUMA_FRAMEBUFFER_SIZE / sizeof (UINT32)); i++) Fb[i] = 0xFFFF0000U; /* RED: SEC */
+  }
   ZumaRearmDeconTrigger ();
   ZumaStopWatchdog ("Watchdog CL0", 0x20);
   ZumaStopWatchdog ("Watchdog CL1", 0x22);

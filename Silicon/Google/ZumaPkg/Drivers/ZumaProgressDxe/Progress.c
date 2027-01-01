@@ -15,5 +15,10 @@ ZumaProgressEntry (
   )
 {
   ZumaLogMark (0x40, 0xFF8000);
+  {
+    volatile UINT32 *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+    UINTN i;
+    for (i = 0; i < (ZUMA_FRAMEBUFFER_SIZE / sizeof (UINT32)); i++) Fb[i] = 0xFFFF8000U; /* ORANGE: DXE */
+  }
   return EFI_SUCCESS;
 }
