@@ -695,13 +695,21 @@ UfsHwFindAdapter(
     Ext->DmaSize = DmaOffsetBounce + UFS_MAX_TRANSFER_BYTES;
 
     {
-        PHYSICAL_ADDRESS LoAddr;
-        PHYSICAL_ADDRESS HiAddr;
-        PHYSICAL_ADDRESS BoundAddr;
-        LoAddr.QuadPart = 0;
-        HiAddr.QuadPart = 0xFFFFFFFFULL;
-        BoundAddr.QuadPart = 0;
-        Ext->DmaVa = MmAllocateContiguousMemorySpecifyCache(Ext->DmaSize, LoAddr, HiAddr, BoundAddr, MmNonCached);
+        static const ULONG Limits[5] = { 0xF0000000U, 0xE0000000U, 0xC0000000U, 0x80000000U, 0xFFFFFFFFU };
+        ULONG Ti;
+        for (Ti = 0; Ti < 5U; Ti++) {
+            PHYSICAL_ADDRESS LoAddr;
+            PHYSICAL_ADDRESS HiAddr;
+            PHYSICAL_ADDRESS BoundAddr;
+            LoAddr.QuadPart = 0;
+            HiAddr.QuadPart = (LONGLONG)Limits[Ti];
+            BoundAddr.QuadPart = 0;
+            Ext->DmaVa = MmAllocateContiguousMemorySpecifyCache(Ext->DmaSize, LoAddr, HiAddr, BoundAddr, MmNonCached);
+            if (Ext->DmaVa != NULL) {
+                UfsRegSetDword(L"AllocHiLimit", Limits[Ti]);
+                break;
+            }
+        }
         UfsRegSetDword(L"AllocMode", (Ext->DmaVa != NULL) ? 2U : 0xE302U);
     }
     if (Ext->DmaVa == NULL) {
@@ -732,7 +740,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 30U);
+    UfsRegSetDword(L"DrvVer", 31U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
