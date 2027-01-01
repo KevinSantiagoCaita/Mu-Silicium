@@ -140,12 +140,13 @@ typedef struct _UFS_RESP_UPIU {
     UCHAR   Pad[512 - 52];
 } UFS_RESP_UPIU;
 
-/* Single 4 KB-aligned Command Descriptor (UCD) */
+/* Single 4 KB-aligned Command Descriptor (UCD), gs101/zuma PRDT_BYTE_GRAN layout:
+ * 512B command UPIU @ 0, 512B response UPIU @ 512, PRDT @ 1024. */
 typedef struct _UFS_UCD {
-    UFS_CMD_UPIU        Cmd;                    /* 0x000 (32 bytes) */
-    UCHAR               Pad0[0x100 - 0x20];     /* 0x020 */
-    UFS_RESP_UPIU       Resp;                   /* 0x100 (512 bytes) */
-    UFSHCI_PRDT_ENTRY   Prdt[UFS_MAX_PRDT_ENTRIES]; /* 0x300 (2048 bytes) */
+    UFS_CMD_UPIU        Cmd;                    /* 0x000 (32 bytes used) */
+    UCHAR               Pad0[0x200 - 0x20];     /* 0x020..0x1FF */
+    UFS_RESP_UPIU       Resp;                   /* 0x200 (512 bytes) */
+    UFSHCI_PRDT_ENTRY   Prdt[UFS_MAX_PRDT_ENTRIES]; /* 0x400 (2048 bytes) */
 } UFS_UCD;
 
 #pragma pack(pop)
@@ -154,8 +155,8 @@ C_ASSERT(sizeof(UFSHCI_UTRD) == 32);
 C_ASSERT(sizeof(UFSHCI_PRDT_ENTRY) == 16);
 C_ASSERT(sizeof(UFS_CMD_UPIU) == 32);
 C_ASSERT(sizeof(UFS_RESP_UPIU) == 512);
-C_ASSERT(FIELD_OFFSET(UFS_UCD, Resp) == 0x100);
-C_ASSERT(FIELD_OFFSET(UFS_UCD, Prdt) == 0x300);
+C_ASSERT(FIELD_OFFSET(UFS_UCD, Resp) == 0x200);
+C_ASSERT(FIELD_OFFSET(UFS_UCD, Prdt) == 0x400);
 
 typedef struct _ZUMA_UFS_EXT {
     PUCHAR                  HciBase;
@@ -470,10 +471,10 @@ UfsExecuteReadOnlyCommand(
     Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
     Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
     Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
-    Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
-    Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
-    Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
-    Utrd->PrdtLength = (USHORT)PrdtCount;
+    Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);          /* bytes (PRDT_BYTE_GRAN) */
+    Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);    /* bytes */
+    Utrd->PrdtLength = (USHORT)(PrdtCount * sizeof(UFSHCI_PRDT_ENTRY)); /* bytes */
+    Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);    /* bytes */
 
     /* Ensure descriptor & UPIU writes are visible to the UFS DMA engine before ringing doorbell */
     KeMemoryBarrier();
@@ -704,6 +705,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
+    UfsRegSetDword(L"DrvVer", 26U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -754,6 +756,7 @@ UfsHwFindAdapter(
         UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
         KeMemoryBarrier();
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+        UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
         KeMemoryBarrier();
 
         UfsRegSetDword(L"RbUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
@@ -795,10 +798,10 @@ UfsHwFindAdapter(
         Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
         Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
         Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
-        Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
-        Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
-        Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+        Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+        Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = 0;
+        Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
         KeMemoryBarrier();
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus & ~1U);
         KeMemoryBarrier();
@@ -834,10 +837,10 @@ UfsHwFindAdapter(
         Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
         Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
         Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
-        Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
-        Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
-        Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+        Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+        Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = 0;
+        Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
         KeMemoryBarrier();
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
         KeMemoryBarrier();
@@ -872,10 +875,10 @@ UfsHwFindAdapter(
         Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
         Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
         Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
-        Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
-        Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
-        Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
-        Utrd->PrdtLength = 1;
+        Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+        Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
+        Utrd->PrdtLength = (USHORT)sizeof(UFSHCI_PRDT_ENTRY);
+        Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
         KeMemoryBarrier();
 
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
@@ -939,6 +942,7 @@ UfsHwFindAdapter(
             UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
             KeMemoryBarrier();
             UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+            UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
             KeMemoryBarrier();
 
             UfsZeroUncached(Ucd, sizeof(*Ucd));
@@ -951,10 +955,10 @@ UfsHwFindAdapter(
             Utrd->Dw2 = UFS_OCS_INVALID_VALUE;
             Utrd->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
             Utrd->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
-            Utrd->RespLength = (USHORT)(sizeof(UFS_RESP_UPIU) / 4U);
-            Utrd->RespOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Resp) / 4U);
+            Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+            Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
             Utrd->PrdtLength = 0;
-            Utrd->PrdtOffset = (USHORT)(FIELD_OFFSET(UFS_UCD, Prdt) / 4U);
+            Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
             KeMemoryBarrier();
             UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE) | 1U);
             KeMemoryBarrier();
@@ -1003,6 +1007,7 @@ UfsHwInitialize(_In_ PVOID DeviceExtension)
     UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->DmaPa.QuadPart >> 32));
     KeMemoryBarrier();
     UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+    UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
 
     Ext->Hcs = UfsRead32(Ext, UFSHCI_REG_HCS);
     Ext->HwReady = ((Ext->Hcs & UFSHCI_HCS_DP) != 0U) &&
