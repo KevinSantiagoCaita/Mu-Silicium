@@ -501,7 +501,7 @@ UfsExecuteReadOnlyCommand(
     Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);          /* bytes (PRDT_BYTE_GRAN) */
     Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);    /* bytes */
     Utrd->PrdtLength = (USHORT)(PrdtCount * sizeof(UFSHCI_PRDT_ENTRY)); /* bytes */
-    Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);    /* bytes */
+    Utrd->PrdtOffset = (PrdtCount != 0U) ? (USHORT)FIELD_OFFSET(UFS_UCD, Prdt) : 0U; /* bytes */
 
     /* Ensure descriptor & UPIU writes are visible to the UFS DMA engine before ringing doorbell */
     KeMemoryBarrier();
@@ -732,7 +732,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 29U);
+    UfsRegSetDword(L"DrvVer", 30U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -885,7 +885,7 @@ UfsHwFindAdapter(
         Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
         Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = 0;
-        Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
+        Utrd->PrdtOffset = 0;
         KeMemoryBarrier();
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus & ~1U);
         KeMemoryBarrier();
@@ -924,7 +924,7 @@ UfsHwFindAdapter(
         Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
         Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
         Utrd->PrdtLength = 0;
-        Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
+        Utrd->PrdtOffset = 0;
         KeMemoryBarrier();
         UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, Nexus | 1U);
         KeMemoryBarrier();
@@ -1042,7 +1042,7 @@ UfsHwFindAdapter(
             Utrd->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
             Utrd->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
             Utrd->PrdtLength = 0;
-            Utrd->PrdtOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Prdt);
+            Utrd->PrdtOffset = 0;
             KeMemoryBarrier();
             UfsWrite32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE, UfsRead32(Ext, EXYNOS_UFS_VS_NEXUS_TYPE) | 1U);
             KeMemoryBarrier();
