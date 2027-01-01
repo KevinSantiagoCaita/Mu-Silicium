@@ -20,11 +20,31 @@ typedef UINT16  u16;
 typedef UINT32  u32;
 typedef UINT64  u64;
 
-/* Avoid struct name clash with SamsungPkg's UfsCalParam/UfsCalError */
-#define uic_pwr_mode    zuma_uic_pwr_mode
-#define ufs_cal_param   zuma_ufs_cal_param
-#define ufs_cal_errno   zuma_ufs_cal_errno
+/* Avoid struct/enum name clash with SamsungPkg's UfsCalAdapterLib.h */
+#define uic_pwr_mode      zuma_uic_pwr_mode
+#define ufs_cal_param     zuma_ufs_cal_param
+#define ufs_cal_errno     zuma_ufs_cal_errno
+#define HOST_EMBD         zuma_HOST_EMBD
+#define HOST_CARD         zuma_HOST_CARD
+#define GEAR_1            zuma_GEAR_1
+#define GEAR_2            zuma_GEAR_2
+#define GEAR_3            zuma_GEAR_3
+#define GEAR_4            zuma_GEAR_4
+#define UFS_CAL_NO_ERROR  zuma_UFS_CAL_NO_ERROR
+#define UFS_CAL_TIMEOUT   zuma_UFS_CAL_TIMEOUT
+#define UFS_CAL_ERROR     zuma_UFS_CAL_ERROR
+#define UFS_CAL_INV_ARG   zuma_UFS_CAL_INV_ARG
 #include "zuma/ufs-cal.h"
+#undef HOST_EMBD
+#undef HOST_CARD
+#undef GEAR_1
+#undef GEAR_2
+#undef GEAR_3
+#undef GEAR_4
+#undef UFS_CAL_NO_ERROR
+#undef UFS_CAL_TIMEOUT
+#undef UFS_CAL_ERROR
+#undef UFS_CAL_INV_ARG
 
 #define ZUMA_TX_LANE_0                 0U
 #define ZUMA_RX_LANE_0                 4U
