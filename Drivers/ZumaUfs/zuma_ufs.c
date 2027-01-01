@@ -60,7 +60,7 @@
 #define UPIU_CMD_FLAGS_READ       0x40U
 #define UPIU_CMD_FLAGS_NONE       0x00U
 
-#define UFS_UTRD_CT_UFS_STORAGE   (1U << 28)
+#define UFS_UTRD_CT_UFS_STORAGE   ((1U << 28) | (1U << 24))  /* CT=1 (UFS storage) | I=1 interrupt */
 #define UFS_UTRD_DD_NONE          (0U << 25)
 #define UFS_UTRD_DD_FROM_DEVICE   (2U << 25)
 
@@ -732,7 +732,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 28U);
+    UfsRegSetDword(L"DrvVer", 29U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
