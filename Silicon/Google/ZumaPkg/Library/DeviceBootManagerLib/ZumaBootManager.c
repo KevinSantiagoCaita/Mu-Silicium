@@ -19,6 +19,7 @@
 #include <Library/DebugLib.h>
 #include <Library/DeviceBootManagerLib.h>
 #include <Library/DevicePathLib.h>
+#include <Library/DxeServicesLib.h>
 #include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -28,6 +29,7 @@
 #include <Guid/Acpi.h>
 #include <IndustryStandard/Acpi65.h>
 #include <Protocol/BlockIo.h>
+#include <Protocol/BootLogo.h>
 #include <Protocol/Cpu.h>
 #include <Protocol/LoadedImage.h>
 #include <Protocol/SimpleFileSystem.h>
@@ -2241,6 +2243,117 @@ HookOutputString (
 
 STATIC
 VOID
+ZumaDisplayGoogleBootLogo (
+  VOID
+  )
+{
+  STATIC BOOLEAN                 Shown    = FALSE;
+  STATIC EFI_GUID                LogoGuid = {
+    0x7BB28B99, 0x61BB, 0x11D5,
+    { 0x9A, 0x5D, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D }
+  };
+  EFI_STATUS                     Status;
+  VOID                           *BmpData;
+  UINTN                          BmpSize;
+  UINT8                          *Bytes;
+  UINT32                         ImageOffset;
+  INT32                          Width;
+  INT32                          Height;
+  UINT16                         Bpp;
+  UINT32                         Compression;
+  UINT32                         AbsH;
+  UINT32                         Stride;
+  UINT32                         DestX;
+  UINT32                         DestY;
+  UINT32                         X;
+  UINT32                         Y;
+  UINT32                         Idx;
+  UINT8                          *Pal;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  *Blt;
+  volatile UINT32                *Fb;
+  EFI_BOOT_LOGO_PROTOCOL         *BootLogo;
+
+  if (Shown) {
+    return;
+  }
+
+  BmpData = NULL;
+  BmpSize = 0;
+  Status  = GetSectionFromAnyFv (&LogoGuid, EFI_SECTION_RAW, 0, &BmpData, &BmpSize);
+  if (EFI_ERROR (Status) || (BmpData == NULL) || (BmpSize < 54)) {
+    return;
+  }
+
+  Bytes       = (UINT8 *)BmpData;
+  ImageOffset = *(UINT32 *)(Bytes + 10);
+  Width       = *(INT32 *)(Bytes + 18);
+  Height      = *(INT32 *)(Bytes + 22);
+  Bpp         = *(UINT16 *)(Bytes + 28);
+  Compression = *(UINT32 *)(Bytes + 30);
+  AbsH        = (Height < 0) ? (UINT32)(-Height) : (UINT32)Height;
+
+  if ((Bytes[0] != 'B') || (Bytes[1] != 'M') || (Bpp != 8) || (Compression != 0) ||
+      (Width <= 0) || (AbsH == 0) || (Width > 1080) || (AbsH > 2400)) {
+    FreePool (BmpData);
+    return;
+  }
+
+  Stride = (((UINT32)Width + 3U) & ~3U);
+  if ((UINTN)ImageOffset + (UINTN)Stride * (UINTN)AbsH > BmpSize) {
+    FreePool (BmpData);
+    return;
+  }
+
+  Blt = AllocatePool ((UINTN)Width * (UINTN)AbsH * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL));
+  if (Blt == NULL) {
+    FreePool (BmpData);
+    return;
+  }
+
+  Pal = Bytes + 54;
+  for (Y = 0; Y < AbsH; Y++) {
+    UINT32  SrcRow = (Height > 0) ? (AbsH - 1U - Y) : Y;
+    UINT8   *Row   = Bytes + ImageOffset + (UINTN)SrcRow * Stride;
+    for (X = 0; X < (UINT32)Width; X++) {
+      UINT8  Pi  = Row[X];
+      UINTN  Off = (UINTN)Y * (UINTN)Width + X;
+      Blt[Off].Blue     = Pal[Pi * 4U + 0U];
+      Blt[Off].Green    = Pal[Pi * 4U + 1U];
+      Blt[Off].Red      = Pal[Pi * 4U + 2U];
+      Blt[Off].Reserved = 0;
+    }
+  }
+
+  DestX = (1080U - (UINT32)Width) / 2U;
+  DestY = (2400U - AbsH) / 2U;
+  Fb    = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
+
+  for (Idx = 0; Idx < 1080U * 2400U; Idx++) {
+    Fb[Idx] = 0xFF000000U;
+  }
+
+  for (Y = 0; Y < AbsH; Y++) {
+    for (X = 0; X < (UINT32)Width; X++) {
+      EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Px = Blt[(UINTN)Y * (UINTN)Width + X];
+      Fb[(DestY + Y) * 1080U + (DestX + X)] =
+        0xFF000000U | ((UINT32)Px.Red << 16) | ((UINT32)Px.Green << 8) | Px.Blue;
+    }
+  }
+  __asm__ volatile ("dsb sy" ::: "memory");
+
+  BootLogo = NULL;
+  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiBootLogoProtocolGuid, NULL, (VOID **)&BootLogo)) &&
+      (BootLogo != NULL)) {
+    BootLogo->SetBootLogo (BootLogo, Blt, DestX, DestY, (UINTN)Width, (UINTN)AbsH);
+  }
+
+  FreePool (Blt);
+  FreePool (BmpData);
+  Shown = TRUE;
+}
+
+STATIC
+VOID
 TryBootWindowsFromFs (
   VOID
   )
@@ -2446,6 +2559,7 @@ DeviceBootManagerUnableToBoot (
   }
 #else
   (VOID)TimerEv;
+  ZumaDisplayGoogleBootLogo ();
   BmBar (1, 0xFFFFFF00U); // YELLOW: ConnectAll
   EfiBootManagerConnectAll ();
 #endif

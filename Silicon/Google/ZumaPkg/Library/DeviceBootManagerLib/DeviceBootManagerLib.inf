@@ -20,6 +20,7 @@
   BaseMemoryLib
   DebugLib
   DevicePathLib
+  DxeServicesLib
   IoLib
   MemoryAllocationLib
   PrintLib
@@ -29,6 +30,7 @@
 
 [Protocols]
   gEfiBlockIoProtocolGuid
+  gEfiBootLogoProtocolGuid
   gEfiCpuArchProtocolGuid
   gEfiLoadedImageProtocolGuid
   gEfiSimpleFileSystemProtocolGuid
