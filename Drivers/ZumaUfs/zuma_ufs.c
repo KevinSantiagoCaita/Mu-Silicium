@@ -88,10 +88,10 @@ typedef struct _UFSHCI_UTRD {
     ULONG   Dw3;            /* Reserved */
     ULONG   Ucba;           /* Command Descriptor Base Address (low, 128B aligned) */
     ULONG   Ucbau;          /* Command Descriptor Base Address (high) */
-    USHORT  RespOffset;     /* Response UPIU Offset (in DWORDs) */
-    USHORT  RespLength;     /* Response UPIU Length (in DWORDs) */
-    USHORT  PrdtOffset;     /* PRDT Offset (in DWORDs) */
-    USHORT  PrdtLength;     /* PRDT Entry Count */
+    USHORT  RespLength;     /* Response UPIU Length (in DWORDs)  [spec: DW6 low] */
+    USHORT  RespOffset;     /* Response UPIU Offset (in DWORDs)  [spec: DW6 high] */
+    USHORT  PrdtLength;     /* PRDT Entry Count                  [spec: DW7 low] */
+    USHORT  PrdtOffset;     /* PRDT Offset (in DWORDs)           [spec: DW7 high] */
 } UFSHCI_UTRD;
 
 /* 16-byte Physical Region Description Table (PRDT) entry */
@@ -497,7 +497,7 @@ UfsExecuteReadOnlyCommand(
         Ext->ReadErrors++;
         ZU_LOG("cmd 0x%02x lun %u timeout/err IS=0x%08x DBR=0x%08x OCS=0x%08x",
                Srb->Cdb[0], Srb->Lun, Is, Ext->LastDbr, Utrd->Dw2);
-        UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
+        UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, 1U);
         Srb->SrbStatus = SRB_STATUS_TIMEOUT;
         Ext->LastSrbStatus = Srb->SrbStatus;
         return FALSE;
@@ -816,7 +816,7 @@ UfsHwFindAdapter(
         UfsRegSetDword(L"Tur0Resp",
                        (ULONG)Ucd->Resp.Response | ((ULONG)Ucd->Resp.Status << 8));
         if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) != 0U) {
-            UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
+            UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, 1U);
             StorPortStallExecution(100);
         }
 
@@ -846,7 +846,7 @@ UfsHwFindAdapter(
         UfsRegSetDword(L"TurDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
         UfsRegSetDword(L"TurOcs", Utrd->Dw2);
         if ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 1U) != 0U) {
-            UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, ~1U);
+            UfsWrite32(Ext, UFSHCI_REG_UTRLCLR, 1U);
             StorPortStallExecution(100);
         }
 
