@@ -753,7 +753,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 38U);
+    UfsRegSetDword(L"DrvVer", 39U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -1241,6 +1241,149 @@ UfsHwFindAdapter(
                            (ULONG)Ucd->Resp.Response | ((ULONG)Ucd->Resp.Status << 8));
         }
     }
+
+        /* F) Full Exynos host SW reset + DME_LINKSTARTUP + CPORT + operational + slot-31 TUR. */
+        {
+            ULONG FullWait = 0, FullIs = 0, FullA2 = 0, FullA3 = 0, FVar;
+            ULONG MiscSaved = UfsRead32(Ext, 0x11B4U);
+            UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
+            UfsWrite32(Ext, UFSHCI_REG_HCE, 0U);
+            while ((UfsRead32(Ext, UFSHCI_REG_HCE) & 1U) != 0U && FullWait < 10000U) {
+                StorPortStallExecution(10);
+                FullWait += 10;
+            }
+            UfsRegSetDword(L"FullHce0", UfsRead32(Ext, UFSHCI_REG_HCE));
+            UfsWrite32(Ext, 0x11B4U, MiscSaved & ~0x10U);
+            UfsWrite32(Ext, 0x1150U, 3U);
+            FullWait = 0;
+            while ((UfsRead32(Ext, 0x1150U) & 3U) != 0U && FullWait < 10000U) {
+                StorPortStallExecution(10);
+                FullWait += 10;
+            }
+            UfsRegSetDword(L"FullSwRstWait", FullWait);
+            UfsRegSetDword(L"FullSwRstVal", UfsRead32(Ext, 0x1150U));
+            UfsWrite32(Ext, 0x11B4U, MiscSaved);
+            UfsWrite32(Ext, UFSHCI_REG_HCE, 1U);
+            StorPortStallExecution(1000);
+            FullWait = 0;
+            while ((UfsRead32(Ext, UFSHCI_REG_HCE) & 1U) == 0U && FullWait < 50000U) {
+                StorPortStallExecution(10);
+                FullWait += 10;
+            }
+            UfsRegSetDword(L"FullHce1", UfsRead32(Ext, UFSHCI_REG_HCE));
+            UfsRegSetDword(L"FullHce1Wait", FullWait);
+
+            UfsWrite32(Ext, 0x11B4U, UfsRead32(Ext, 0x11B4U) | 0x10U);
+            UfsWrite32(Ext, 0x11B0U, UfsRead32(Ext, 0x11B0U) & ~0x1FU);
+            UfsWrite32(Ext, 0x11B4U, UfsRead32(Ext, 0x11B4U) & ~0xF0U);
+            UfsWrite32(Ext, 0x117CU, 0x80002020U);
+            UfsWrite32(Ext, 0x1180U, 0x80000007U);
+            UfsWrite32(Ext, 0x1184U, 0x80000017U);
+
+            UfsWrite32(Ext, UFSHCI_REG_IE, 0x71EF5U);
+            UfsRegSetDword(L"FullPreIe", UfsRead32(Ext, UFSHCI_REG_IE));
+
+            {
+                static const ULONG PreAttrs[3] = { 0x1564U, 0x956AU, 0x956DU };
+                static const ULONG PreVals[3]  = { 0xFFU, 0x90913C1CU, 0xE01C115FU };
+                for (FVar = 0; FVar < 3U; FVar++) {
+                    UfsUicCommand(Ext, 0x02U, PreAttrs[FVar] << 16, 0U, PreVals[FVar], &FullA2, NULL);
+                }
+            }
+            UfsUicCommand(Ext, 0x02U, 0x0200U << 16, 0U, 0x40U, &FullA2, NULL);
+            {
+                static const ULONG RxAttrs[8] = { 0x12U, 0x11U, 0x1BU, 0x1CU, 0x1DU, 0x2FU, 0x84U, 0x25U };
+                static const ULONG RxVals[8]  = { 6U, 0U, 0x02U, 0xB7U, 0x50U, 0x69U, 1U, 0xF6U };
+                ULONG Lane;
+                for (Lane = 0; Lane < 2U; Lane++) {
+                    for (FVar = 0; FVar < 8U; FVar++) {
+                        ULONG Sel = 4U + Lane;
+                        UfsUicCommand(Ext, 0x02U, (RxAttrs[FVar] << 16) | Sel, 0U, RxVals[FVar], &FullA2, NULL);
+                    }
+                }
+                for (Lane = 0; Lane < 2U; Lane++) {
+                    UfsUicCommand(Ext, 0x02U, (0xAAU << 16) | Lane, 0U, 6U, &FullA2, NULL);
+                    UfsUicCommand(Ext, 0x02U, (0xA9U << 16) | Lane, 0U, 0x02U, &FullA2, NULL);
+                    UfsUicCommand(Ext, 0x02U, (0xABU << 16) | Lane, 0U, 0x08U, &FullA2, NULL);
+                    UfsUicCommand(Ext, 0x02U, (0xACU << 16) | Lane, 0U, 0xB1U, &FullA2, NULL);
+                    UfsUicCommand(Ext, 0x02U, (0xADU << 16) | Lane, 0U, 0x00U, &FullA2, NULL);
+                    UfsUicCommand(Ext, 0x02U, (0x04U << 16) | Lane, 0U, 1U, &FullA2, NULL);
+                    UfsUicCommand(Ext, 0x02U, (0x7FU << 16) | Lane, 0U, 0U, &FullA2, NULL);
+                }
+            }
+            UfsUicCommand(Ext, 0x02U, 0x0200U << 16, 0U, 0U, &FullA2, NULL);
+            UfsUicCommand(Ext, 0x02U, 0x155EU << 16, 0U, 0U, &FullA2, NULL);
+            UfsUicCommand(Ext, 0x02U, 0x3000U << 16, 0U, 0U, &FullA2, NULL);
+            UfsUicCommand(Ext, 0x02U, 0x3001U << 16, 0U, 1U, &FullA2, NULL);
+            UfsUicCommand(Ext, 0x02U, 0x4021U << 16, 0U, 1U, &FullA2, NULL);
+            UfsUicCommand(Ext, 0x02U, 0x4020U << 16, 0U, 1U, &FullA2, NULL);
+            UfsUicCommand(Ext, 0x02U, 0xA006U << 16, 0U, 0x8000U, &FullA2, NULL);
+
+            UfsRegSetDword(L"FullLinkOk", UfsUicCommand(Ext, 0x16U, 0U, 0U, 0U, &FullA2, &FullA3) ? 1U : 0U);
+            UfsRegSetDword(L"FullLinkA2", FullA2);
+            UfsRegSetDword(L"FullLinkA3", FullA3);
+            UfsRegSetDword(L"FullHcs", UfsRead32(Ext, UFSHCI_REG_HCS));
+            UfsRegSetDword(L"FullUecpa", UfsRead32(Ext, 0x38U));
+
+            if ((UfsRead32(Ext, UFSHCI_REG_HCS) & UFSHCI_HCS_DP) != 0U) {
+                UfsWrite32(Ext, 0x118CU, UfsRead32(Ext, 0x118CU) | (1U << 16));
+                UfsWrite32(Ext, 0x110CU, 0xB2U);
+                UfsWrite32(Ext, 0x1160U, 0x0AU);
+                UfsWrite32(Ext, 0x1100U, 0x0CU);
+                UfsWrite32(Ext, 0x1104U, 0x0CU);
+                UfsWrite32(Ext, 0x1140U, 0xFFFFFFFFU);
+                UfsWrite32(Ext, 0x1144U, 0xFFFFFFFFU);
+                UfsWrite32(Ext, 0x116CU, 0x98000003U);
+                {
+                    static const ULONG CAttrs[8] = { 0x4020U, 0x3000U, 0x3001U, 0x4021U, 0x4022U, 0x4025U, 0x4023U, 0x4020U };
+                    static const ULONG CVals[8] = { 0U, 0U, 1U, 1U, 0U, 6U, 0U, 1U };
+                    for (FVar = 0; FVar < 8U; FVar++) {
+                        UfsUicCommand(Ext, 0x02U, CAttrs[FVar] << 16, 0U, CVals[FVar], &FullA2, NULL);
+                    }
+                }
+                UfsWrite32(Ext, UFSHCI_REG_IE, 0x71EF5U);
+                UfsWrite32(Ext, 0x4CU, 0U);
+                UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 0U);
+                UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
+                UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
+                UfsWrite32(Ext, UFSHCI_REG_UTMRLBA, (ULONG)((Ext->UtrlPa.QuadPart + 0x400ULL) & 0xFFFFFFFFULL));
+                UfsWrite32(Ext, UFSHCI_REG_UTMRLBAU, (ULONG)((Ext->UtrlPa.QuadPart + 0x400ULL) >> 32));
+                UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
+                UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
+                UfsDmaBarrier();
+                {
+                    UFSHCI_UTRD *UtrdF = (UFSHCI_UTRD *)((PUCHAR)Ext->Utrl + 31U * sizeof(UFSHCI_UTRD));
+                    UfsZeroUncached(Ucd, sizeof(*Ucd));
+                    UfsZeroUncached(UtrdF, sizeof(*UtrdF));
+                    Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
+                    Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
+                    Ucd->Cmd.Lun = 0;
+                    Ucd->Cmd.TaskTag = 31;
+                    UtrdF->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_NONE;
+                    UtrdF->Dw2 = UFS_OCS_INVALID_VALUE;
+                    UtrdF->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
+                    UtrdF->Ucbau = (ULONG)(Ext->UcdPa.QuadPart >> 32);
+                    UtrdF->RespLength = (USHORT)sizeof(UFS_RESP_UPIU);
+                    UtrdF->RespOffset = (USHORT)FIELD_OFFSET(UFS_UCD, Resp);
+                    UtrdF->PrdtLength = 0;
+                    UtrdF->PrdtOffset = 0;
+                    UfsDmaBarrier();
+                    UfsWrite32(Ext, UFSHCI_REG_IS, UfsRead32(Ext, UFSHCI_REG_IS));
+                    UfsWrite32(Ext, UFSHCI_REG_UTRLDBR, 0x80000000U);
+                    FullWait = 0;
+                    while ((UfsRead32(Ext, UFSHCI_REG_UTRLDBR) & 0x80000000U) != 0U && FullWait < 50000U) {
+                        StorPortStallExecution(10);
+                        FullWait += 10;
+                    }
+                    FullIs = UfsRead32(Ext, UFSHCI_REG_IS);
+                    UfsDmaBarrier();
+                    UfsRegSetDword(L"FullDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
+                    UfsRegSetDword(L"FullIs", FullIs);
+                    UfsRegSetDword(L"FullOcs", UtrdF->Dw2);
+                    UfsRegSetDword(L"FullResp", (ULONG)Ucd->Resp.TransactionType | ((ULONG)Ucd->Resp.Response << 8) | ((ULONG)Ucd->Resp.Status << 16));
+                }
+            }
+        }
 
     return SP_RETURN_FOUND;
 }
