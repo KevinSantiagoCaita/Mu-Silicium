@@ -1246,6 +1246,7 @@ UfsHwFindAdapter(
         {
             ULONG FullWait = 0, FullIs = 0, FullA2 = 0, FullA3 = 0, FVar;
             ULONG MiscSaved = UfsRead32(Ext, 0x11B4U);
+            UFS_UCD *FUcd = Ext->Ucd;
             UfsWrite32(Ext, UFSHCI_REG_IE, 0U);
             UfsWrite32(Ext, UFSHCI_REG_HCE, 0U);
             while ((UfsRead32(Ext, UFSHCI_REG_HCE) & 1U) != 0U && FullWait < 10000U) {
@@ -1353,12 +1354,12 @@ UfsHwFindAdapter(
                 UfsDmaBarrier();
                 {
                     UFSHCI_UTRD *UtrdF = (UFSHCI_UTRD *)((PUCHAR)Ext->Utrl + 31U * sizeof(UFSHCI_UTRD));
-                    UfsZeroUncached(Ucd, sizeof(*Ucd));
+                    UfsZeroUncached(FUcd, sizeof(*FUcd));
                     UfsZeroUncached(UtrdF, sizeof(*UtrdF));
-                    Ucd->Cmd.TransactionType = UPIU_TX_COMMAND;
-                    Ucd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
-                    Ucd->Cmd.Lun = 0;
-                    Ucd->Cmd.TaskTag = 31;
+                    FUcd->Cmd.TransactionType = UPIU_TX_COMMAND;
+                    FUcd->Cmd.Flags = UPIU_CMD_FLAGS_NONE;
+                    FUcd->Cmd.Lun = 0;
+                    FUcd->Cmd.TaskTag = 31;
                     UtrdF->Dw0 = UFS_UTRD_CT_UFS_STORAGE | UFS_UTRD_DD_NONE;
                     UtrdF->Dw2 = UFS_OCS_INVALID_VALUE;
                     UtrdF->Ucba = (ULONG)(Ext->UcdPa.QuadPart & 0xFFFFFFFFULL);
@@ -1380,7 +1381,7 @@ UfsHwFindAdapter(
                     UfsRegSetDword(L"FullDbr", UfsRead32(Ext, UFSHCI_REG_UTRLDBR));
                     UfsRegSetDword(L"FullIs", FullIs);
                     UfsRegSetDword(L"FullOcs", UtrdF->Dw2);
-                    UfsRegSetDword(L"FullResp", (ULONG)Ucd->Resp.TransactionType | ((ULONG)Ucd->Resp.Response << 8) | ((ULONG)Ucd->Resp.Status << 16));
+                    UfsRegSetDword(L"FullResp", (ULONG)FUcd->Resp.TransactionType | ((ULONG)FUcd->Resp.Response << 8) | ((ULONG)FUcd->Resp.Status << 16));
                 }
             }
         }
