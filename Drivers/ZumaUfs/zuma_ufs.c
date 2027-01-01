@@ -740,7 +740,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 32U);
+    UfsRegSetDword(L"DrvVer", 33U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -804,12 +804,22 @@ UfsHwFindAdapter(
         }
         UfsRegSetDword(L"RsrAfterStop", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
         UfsRegSetDword(L"RsrStopLoops", W);
+        UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 0U);
         UfsWrite32(Ext, UFSHCI_REG_UTRLBA, (ULONG)(Ext->UtrlPa.QuadPart & 0xFFFFFFFFULL));
         UfsWrite32(Ext, UFSHCI_REG_UTRLBAU, (ULONG)(Ext->UtrlPa.QuadPart >> 32));
+        /* Valid zeroed UTMR list at same DMA block + 0x400 (1024B free after UTRL[32]). */
+        UfsWrite32(Ext, UFSHCI_REG_UTMRLBA, (ULONG)((Ext->UtrlPa.QuadPart + 0x400ULL) & 0xFFFFFFFFULL));
+        UfsWrite32(Ext, UFSHCI_REG_UTMRLBAU, (ULONG)((Ext->UtrlPa.QuadPart + 0x400ULL) >> 32));
+        /* gs101 HCI_V2P1_CTRL: IA_TICK_SEL (bit16) */
+        UfsRegSetDword(L"Vs118CBefore", UfsRead32(Ext, 0x118CU));
+        UfsWrite32(Ext, 0x118CU, UfsRead32(Ext, 0x118CU) | (1U << 16));
         KeMemoryBarrier();
         UfsWrite32(Ext, UFSHCI_REG_UTRLRSR, 1U);
         UfsWrite32(Ext, UFSHCI_REG_UTMRLRSR, 1U);
         KeMemoryBarrier();
+        UfsRegSetDword(L"Vs118CAfter", UfsRead32(Ext, 0x118CU));
+        UfsRegSetDword(L"UtmrBa", UfsRead32(Ext, UFSHCI_REG_UTMRLBA));
+        UfsRegSetDword(L"UtmrRsr", UfsRead32(Ext, UFSHCI_REG_UTMRLRSR));
 
         UfsRegSetDword(L"RbUtrlBa", UfsRead32(Ext, UFSHCI_REG_UTRLBA));
         UfsRegSetDword(L"RbUtrlRsr", UfsRead32(Ext, UFSHCI_REG_UTRLRSR));
