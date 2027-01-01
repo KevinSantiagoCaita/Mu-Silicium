@@ -293,6 +293,33 @@ UfsWrite32(_In_ PZUMA_UFS_EXT Ext, _In_ ULONG Offset, _In_ ULONG Value)
     StorPortWriteRegisterUlong(Ext, (PULONG)(Ext->HciBase + Offset), Value);
 }
 
+static BOOLEAN
+UfsUicCommand(
+    _In_  PZUMA_UFS_EXT Ext,
+    _In_  ULONG Opcode,
+    _In_  ULONG Arg1,
+    _In_  ULONG Arg2,
+    _In_  ULONG Arg3,
+    _Out_ PULONG OutArg2,
+    _Out_ PULONG OutArg3)
+{
+    ULONG W = 0;
+    UfsWrite32(Ext, UFSHCI_REG_IS, (1U << 10));
+    UfsWrite32(Ext, 0x94U, Arg1);
+    UfsWrite32(Ext, 0x98U, Arg2);
+    UfsWrite32(Ext, 0x9CU, Arg3);
+    KeMemoryBarrier();
+    UfsWrite32(Ext, 0x90U, Opcode);
+    while (((UfsRead32(Ext, UFSHCI_REG_IS) & (1U << 10)) == 0U) && W < 50000U) {
+        StorPortStallExecution(1);
+        W++;
+    }
+    if (OutArg2 != NULL) { *OutArg2 = UfsRead32(Ext, 0x98U); }
+    if (OutArg3 != NULL) { *OutArg3 = UfsRead32(Ext, 0x9CU); }
+    UfsWrite32(Ext, UFSHCI_REG_IS, (1U << 10));
+    return (W < 50000U);
+}
+
 static __inline VOID
 UfsZeroUncached(_Out_writes_bytes_(Length) PVOID Dest, _In_ ULONG Length)
 {
@@ -705,7 +732,7 @@ UfsHwFindAdapter(
         StorPortInitializeWorker(Ext, &Ext->WorkItem);
     }
     UfsRegSetDword(L"Stage", 3);
-    UfsRegSetDword(L"DrvVer", 26U);
+    UfsRegSetDword(L"DrvVer", 27U);
 
     Ext->Utrl = (UFSHCI_UTRD *)Ext->DmaVa;
     Ext->UtrlPa = Ext->DmaPa;
@@ -785,6 +812,46 @@ UfsHwFindAdapter(
             UfsRegSetDword(L"DmeRes", UfsRead32(Ext, 0x98U));
             UfsRegSetDword(L"DmePwrMode", UfsRead32(Ext, 0x9CU));
             UfsWrite32(Ext, UFSHCI_REG_IS, (1U << 10));
+
+            /* Query CPORT/device-id attributes before any configuration. */
+            {
+                ULONG A2 = 0, A3 = 0;
+                UfsUicCommand(Ext, 0x01U, (0x4020U << 16), 0U, 0U, &A2, &A3);
+                UfsRegSetDword(L"CportBefore", A3);
+                UfsRegSetDword(L"CportBeforeRes", A2);
+            }
+            /* gs101/zuma post-link transport config: IA off, AXI burst, ACG + CPORT connect. */
+            UfsRegSetDword(L"IacrBefore", UfsRead32(Ext, 0x4CU));
+            UfsWrite32(Ext, 0x4CU, 0U);
+            UfsRegSetDword(L"Vs116CBefore", UfsRead32(Ext, 0x116CU));
+            UfsWrite32(Ext, 0x116CU, 0x98000003U);
+            UfsRegSetDword(L"Vs1200Before", UfsRead32(Ext, 0x1200U));
+            UfsWrite32(Ext, 0x1200U, UfsRead32(Ext, 0x1200U) & ~1U);
+            KeMemoryBarrier();
+            {
+                static const ULONG Attrs[8] = {
+                    0x4020U, 0x3000U, 0x3001U, 0x4021U, 0x4022U, 0x4025U, 0x4023U, 0x4020U
+                };
+                static const ULONG Vals[8] = { 0U, 0U, 1U, 1U, 0U, 6U, 0U, 1U };
+                ULONG CportSetOk = 0, CportSetRes = 0, i;
+                for (i = 0; i < 8U; i++) {
+                    ULONG A2 = 0;
+                    if (UfsUicCommand(Ext, 0x02U, (Attrs[i] << 16), 0U, Vals[i], &A2, NULL)) {
+                        if ((A2 & 0xFFU) == 0U) { CportSetOk++; }
+                        if ((A2 & 0xFFU) != 0U && CportSetRes == 0U) { CportSetRes = A2; }
+                    }
+                }
+                UfsRegSetDword(L"CportSetOk", CportSetOk);
+                UfsRegSetDword(L"CportSetRes", CportSetRes);
+                {
+                    ULONG A2 = 0, A3 = 0;
+                    UfsUicCommand(Ext, 0x01U, (0x4020U << 16), 0U, 0U, &A2, &A3);
+                    UfsRegSetDword(L"CportAfter", A3);
+                    UfsRegSetDword(L"CportAfterRes", A2);
+                }
+            }
+            UfsRegSetDword(L"IacrAfter", UfsRead32(Ext, 0x4CU));
+            UfsRegSetDword(L"Vs116CAfter", UfsRead32(Ext, 0x116CU));
         }
 
         /* A0) Zero-data TUR with ABL's exact NEXUS bit 0 = 0 (0xFFFFFFFE) */
