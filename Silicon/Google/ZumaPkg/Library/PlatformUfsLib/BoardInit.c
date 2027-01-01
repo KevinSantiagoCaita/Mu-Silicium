@@ -35,16 +35,15 @@ UfsDbgBar (
   )
 {
   volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)ZUMA_FRAMEBUFFER_BASE;
-  UINT32           Y0  = Slot * 24U;
-  UINT32           Y;
-  UINT32           X;
+  UINTN            Idx;
+  UINTN            Count = ZUMA_FRAMEBUFFER_SIZE / sizeof (UINT32);
 
-  for (Y = Y0; Y < Y0 + 18U && Y < 2400U; Y++) {
-    for (X = 0; X < 1080U; X++) {
-      Fb[Y * 1080U + X] = Color;
-    }
+  (VOID)Slot;
+  for (Idx = 0; Idx < Count; Idx++) {
+    Fb[Idx] = Color;
   }
   __asm__ volatile ("dsb sy" ::: "memory");
+  MmioWrite32 ((UINTN)(ZUMA_DECON0_BASE + ZUMA_DECON_TRIG_CON), ZUMA_DECON_TRIG_EN);
 }
 
 EFI_STATUS

@@ -812,16 +812,15 @@ UfsDxeBar (
   )
 {
   volatile UINT32  *Fb = (volatile UINT32 *)(UINTN)0xFAC00000U;
-  UINT32           Y0  = Slot * 24U;
-  UINT32           Y;
-  UINT32           X;
+  UINTN            Idx;
+  UINTN            Count = (1080U * 2400U);
 
-  for (Y = Y0; Y < Y0 + 18U && Y < 2400U; Y++) {
-    for (X = 0; X < 1080U; X++) {
-      Fb[Y * 1080U + X] = Color;
-    }
+  (VOID)Slot;
+  for (Idx = 0; Idx < Count; Idx++) {
+    Fb[Idx] = Color;
   }
   __asm__ volatile ("dsb sy" ::: "memory");
+  MmioWrite32 (0x19470030U, 0x00003061U);
 }
 #else
 #define UfsDxeBar(Slot, Color) do {} while (0)
@@ -1589,9 +1588,10 @@ InitUfsDriver (
   IN EFI_SYSTEM_TABLE *SystemTable)
 {
   EFI_STATUS Status;
-  struct UfsHost *Ufs = UfsAllocHost();
+  struct UfsHost *Ufs;
 
-  UfsDxeBar (0, 0xFFFF0000U); /* RED: InitUfsDriver entered */
+  UfsDxeBar (0, 0xFFFF0000U); /* RED: InitUfsDriver entered (before UfsAllocHost) */
+  Ufs = UfsAllocHost();
   Status = gBS->LocateProtocol (&gEfiChipInfoProtocolGuid, NULL, (VOID *)&mChipInfoProtocol);
   if (EFI_ERROR (Status)) {
     DEBUG ((EFI_D_ERROR, "Failed to Locate Chip Info Protocol! Status = %r\n", Status));
